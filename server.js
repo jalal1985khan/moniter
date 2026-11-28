@@ -289,6 +289,7 @@ function createMonitor({
 
   // ---------------------------------------------------------------- live view of the game
   function writeFrame(res, jpeg) {
+    if (res.writableNeedDrain) return;
     res.write(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n`);
     res.write(jpeg); res.write('\r\n');
   }
@@ -387,7 +388,7 @@ function createMonitor({
     if (!page || !context) return { ok: false, error: 'The game window is not open. Start capture first.' };
     const targetFrame = await Clicker.findGameFrame(page, gameFrame);
     if (!targetFrame) return { ok: false, error: 'The game frame could not be found in the browser window.' };
-    return await Clicker.executeClick(targetFrame, number, amount, { odds: tableOdds && tableOdds.back });
+    return await Clicker.executeClick(targetFrame, number, amount, { odds: tableOdds, side: arguments[2] || 'back' });
   }
 
   // The player and amount to bet: the amount always comes from you; "auto" player = the pick made from
@@ -503,7 +504,17 @@ function createMonitor({
       if (res.ok) {
         rememberConfirmedBet(num, amt);
         const roundLabel = knownRound ? `game round ${roundKey}` : `capture sequence ${sequence} (game Round ID unavailable)`;
-        setCapture({ note: `Auto-click confirmed in My Bet: Player ${num}, ₹${amt}, ${roundLabel}.` });
+        let note = `Auto-click confirmed in My Bet: Player ${num} (Back), ₹${amt}, ${roundLabel}.`;
+        if (settings.autoClickDualBet) {
+          const loserNum = V32.autoLoserPrediction(rounds.map(x => x.n), num);
+          if ([8, 9, 10, 11].includes(loserNum) && loserNum !== num) {
+            const layRes = await performClick(loserNum, amt, 'lay').catch(e => ({ ok: false, error: e.message }));
+            note += layRes.ok
+              ? ` Dual Lay confirmed: Player ${loserNum}, ₹${amt}.`
+              : ` Dual Lay on Player ${loserNum} skipped: ${layRes.error || 'failed'}.`;
+          }
+        }
+        setCapture({ note });
       } else if (res.closed && (autoClickTries[roundKey] = (autoClickTries[roundKey] || 0) + 1) < 30) {
         // The round changed before betting opened (odds still locked): try this round again shortly.
         lastAutoClickAction.error = `Waiting for betting to open (try ${autoClickTries[roundKey]} of 30): ${res.error}`;
@@ -547,19 +558,33 @@ function createMonitor({
       await s.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     } catch { }
   }
+  let screencastActive = false;
+  async function syncScreencast() {
+    if (!castSession) { screencastActive = false; return; }
+    const want = viewers.size > 0;
+    if (want === screencastActive) return;
+    screencastActive = want;
+    try {
+      if (want) {
+        await castSession.send('Page.startScreencast', { format: 'jpeg', quality: 48, maxWidth: 960, maxHeight: 540, everyNthFrame: 2 });
+      } else {
+        await castSession.send('Page.stopScreencast');
+      }
+    } catch { screencastActive = false; }
+  }
   async function watchPage(page) {
     if (castPage === page || !context) return;
     const old = castSession;
-    castPage = page; castSession = null;
+    castPage = page; castSession = null; screencastActive = false;
     if (old) old.detach().catch(() => { });
     try {
       const s = await page.context().newCDPSession(page);
       s.on('Page.screencastFrame', ({ data, sessionId }) => {
         s.send('Page.screencastFrameAck', { sessionId }).catch(() => { });
-        if (castSession === s) pushFrame(Buffer.from(data, 'base64'));
+        if (castSession === s && viewers.size > 0) pushFrame(Buffer.from(data, 'base64'));
       });
       castSession = s;
-      await s.send('Page.startScreencast', { format: 'jpeg', quality: 55, maxWidth: 1280, maxHeight: 720, everyNthFrame: 1 });
+      await syncScreencast();
     } catch { }
     page.on('close', () => {
       if (castPage !== page || !context) return;
@@ -706,8 +731,9 @@ function createMonitor({
       if (pathname === '/preview') {
         res.writeHead(200, { 'Content-Type': 'multipart/x-mixed-replace; boundary=frame', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
         viewers.add(res);
+        syncScreencast();
         if (frame) writeFrame(res, frame);
-        req.on('close', () => viewers.delete(res));
+        req.on('close', () => { viewers.delete(res); syncScreencast(); });
         return;
       }
     }
@@ -784,6 +810,7 @@ function createMonitor({
         if (body.number !== undefined) settings.autoClickNumber = String(body.number);
         if (body.amount !== undefined) settings.autoClickAmount = Number(body.amount) > 0 ? Number(body.amount) : null;
         if (body.pauseAfterLoss !== undefined) settings.autoClickPauseAfterLoss = !!body.pauseAfterLoss;
+        if (body.dualBet !== undefined) settings.autoClickDualBet = !!body.dualBet;
         if (!settings.autoClickPauseAfterLoss && autoClickWaitingForPrediction) setAutoClickWaitingForPrediction(false);
         if (settings.autoClick && !(settings.autoClickAmount > 0)) { settings.autoClick = false; return json(400, { ok: false, error: 'Enter the amount to bet (₹) before turning auto-click on.' }); }
         store.saveSettings(settings);
