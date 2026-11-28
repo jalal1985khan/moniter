@@ -57,6 +57,7 @@ function createMonitor({
   let context = null, stopping = false, gamePage = null, gameFrame = null;
   let lastAutoClickRound = null, lastAutoClickAction = null, autoClicking = false, autoClickTries = {}, pendingAutoClickRound = null;
   let autoClickWaitingForPrediction = !!(settings && settings.autoClickWaitingForPrediction);
+  let autoClickRecoveryHits = 0;
   const pendingConfirmedBets = [];
   const clients = new Set(), viewers = new Set();
   let frame = null, castPage = null, castSession = null, lastFrameAt = 0, grabbing = false;
@@ -123,19 +124,34 @@ function createMonitor({
         pauseAfterLoss: !!(settings && settings.autoClickPauseAfterLoss),
         loss: lost, unknown, prediction: signal.number, result: row.n, gap: !!row.gap,
       });
-      if (gate.waiting !== autoClickWaitingForPrediction) setAutoClickWaitingForPrediction(gate.waiting);
       if (gate.paused) {
+        autoClickRecoveryHits = 0;
+        if (!autoClickWaitingForPrediction) setAutoClickWaitingForPrediction(true);
         lastAutoClickAction = {
           at: Date.now(), ok: false, number: null, amount: null,
           error: unknown
-            ? 'Auto-click paused: a confirmed bet crossed a capture gap, so its result is unknown. Waiting for a prediction match.'
-            : `Auto-click paused after a loss. Waiting for the auto-prediction to match a captured result before betting again.`,
+            ? 'Auto-click paused: a confirmed bet crossed a capture gap, so its result is unknown. Waiting for 2 prediction matches.'
+            : `Auto-click paused after a loss. Watching & analysing until auto-prediction hits 2 times (0/2).`,
         };
       } else if (gate.matched) {
-        lastAutoClickAction = {
-          at: Date.now(), ok: false, number: signal.number, amount: null,
-          error: `Prediction matched Player ${row.n}. Auto-click will resume when the next round opens.`,
-        };
+        autoClickRecoveryHits++;
+        if (autoClickRecoveryHits >= 2) {
+          autoClickRecoveryHits = 0;
+          setAutoClickWaitingForPrediction(false);
+          lastAutoClickAction = {
+            at: Date.now(), ok: true, number: null, amount: null,
+            error: null,
+            note: `Pattern confirmed (2/2 prediction hits). Resuming auto-click.`,
+          };
+        } else {
+          lastAutoClickAction = {
+            at: Date.now(), ok: false, number: null, amount: null,
+            error: `Auto-click paused after a loss. Watching & analysing: 1/2 prediction hits.`,
+          };
+        }
+      } else if (!gate.waiting && autoClickWaitingForPrediction) {
+        autoClickRecoveryHits = 0;
+        setAutoClickWaitingForPrediction(false);
       }
       history.push(row.n);
     }
