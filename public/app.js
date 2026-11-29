@@ -307,11 +307,11 @@
       ovRevealData = { n: latest.n, round: latest.round || '', flipped: false };
       clearTimeout(ovRevealTimer);
       ovRevealTimer = setTimeout(() => { ovRevealData = null; renderOverlay(true); }, 3600);
-      requestAnimationFrame(() => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
         if (ovRevealData) ovRevealData.flipped = true;
         const card = ov.querySelector('.ov-card');
         if (card) card.classList.add('flipped');
-      });
+      }));
     }
     const P = S.practice;
     const key = values.length + ':' + values.at(-1) + ':' + S.capture.balance + ':' + S.capture.timer + ':' + (S.liveValues || []).length
@@ -337,10 +337,11 @@
     const live = S.liveValues || [], hitsL = live.filter(v => v === likely).length;
     const btns = `<span class="ov-btns"><button data-ov="min" title="Minimise">–</button><button data-ov="${ovSize === 'max' ? 'normal' : 'max'}" title="${ovSize === 'max' ? 'Normal size' : 'Maximise'}">${ovSize === 'max' ? '❐' : '□'}</button></span>`;
     const timerTag = S.capture.timer != null ? ` · <span class="${S.capture.timer <= 5 ? 'down' : 'up'}">⏳ ${S.capture.timer}s</span>` : '';
+    const revealHtml = ovRevealData ? `<div class="ov-reveal"><div class="ov-card${ovRevealData.flipped ? ' flipped' : ''}"><div class="ov-card-face ov-card-back">V32</div><div class="ov-card-face ov-card-front" style="background:${PLAYER_COLOR[ovRevealData.n] || '#2b6cb0'}">P${ovRevealData.n}</div></div><div class="ov-reveal-info"><b>Card revealed: Player ${ovRevealData.n}</b>${ovRevealData.round ? `<div class="muted">Round ${esc(ovRevealData.round)}</div>` : ''}</div></div>` : '';
     if (ovSize === 'min') {
       ov.className = 'ov min';
       const ac = V32.autoChoose(values), ap = V32.SYSTEMS[ac.method](values);
-      ov.innerHTML = `<div class="ov-mini"><span class="flat">auto</span> <span class="dot" style="background:${PLAYER_COLOR[ap]}"></span><b>P${ap}</b> <span class="flat">${esc(ac.method.replace('Always ', ''))}</span>`
+      ov.innerHTML = revealHtml + `<div class="ov-mini"><span class="flat">auto</span> <span class="dot" style="background:${PLAYER_COLOR[ap]}"></span><b>P${ap}</b> <span class="flat">${esc(ac.method.replace('Always ', ''))}</span>`
         + `${last != null ? ` · last P${last}` : ''}`
         + `${S.capture.timer != null ? ` · ⏳ ${S.capture.timer}s` : ''}`
         + ` · best odds P${likely}${S.capture.balance != null ? ` · ${money(S.capture.balance)}` : ''}`
@@ -348,7 +349,6 @@
       return;
     }
     ov.className = 'ov' + (ovSize === 'max' ? ' max' : '');
-    const revealHtml = ovRevealData ? `<div class="ov-reveal"><div class="ov-card${ovRevealData.flipped ? ' flipped' : ''}"><div class="ov-card-face ov-card-back">V32</div><div class="ov-card-face ov-card-front" style="background:${PLAYER_COLOR[ovRevealData.n] || '#2b6cb0'}">P${ovRevealData.n}</div></div><div class="ov-reveal-info"><b>Card revealed: Player ${ovRevealData.n}</b>${ovRevealData.round ? `<div class="muted">Round ${esc(ovRevealData.round)}</div>` : ''}</div></div>` : '';
     ov.innerHTML = revealHtml + `<h4>WIN % · LAST ${n} ROUNDS${timerTag}${S.capture.balance != null ? ` · BAL ${money(S.capture.balance)}` : ''}${btns}</h4><table><thead><tr><th>Player</th><th>True</th><th>Last ${n}</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>`
       + pickStrip(likely, last, win)
       + `<div class="foot">Change = last ${n} − true, in points. Swings don't predict the next round.</div>`;
