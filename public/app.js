@@ -605,8 +605,7 @@
     else if (latestKey && latestKey !== lastCelebratedKey) {
       lastCelebratedKey = latestKey;
       const last = latest.n;
-      const pred = vals.length >= 2 ? V32.autoPrediction(vals.slice(0, -1)).number : null;
-      if (pred && last === pred) setTimeout(() => triggerWinConfetti(last), 50);
+      if (last) setTimeout(() => triggerWinConfetti(last), 50);
     }
     const pill = $('statusPill');
     pill.textContent = {stopped: 'Stopped', starting: 'Opening…', waiting: 'Waiting for the game', live: 'Live', stale: 'No new rounds – check the game', error: 'Error'}[c.status] || c.status;
