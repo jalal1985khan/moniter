@@ -479,7 +479,10 @@ function createMonitor({
 
     let targetNumber = settings.autoClickNumber, targetAmount = settings.autoClickAmount;
     if (settings.autoClickSmartStreak) {
-      const step = V32.smartStreakStep(rounds.map(x => x.n), settings.autoClickAmount);
+      const step = V32.smartStreakStep(rounds.map(x => x.n), settings.autoClickAmount, {
+        trigger: settings.autoClickSmartStreakTrigger,
+        mult: settings.autoClickSmartStreakMult,
+      });
       if (step && step.action === 'wait') {
         lastAutoClickAction = { at: now, round: roundKey, ok: false, error: step.reason };
         broadcast();

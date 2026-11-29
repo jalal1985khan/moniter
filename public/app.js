@@ -57,7 +57,7 @@
   // ---------------------------------------------------------------- settings
   const form = $('settingsForm');
   function openSettings() {
-    const s = (S && S.settings) || {budget: '', lossLimit: '', profitTarget: 0, timeLimitMin: 60, newestSide: 'auto', alarmSound: true, autoReconnect: true, autoOpenGame: true, autoClick: false, autoClickNumber: 'auto', autoClickAmount: '', autoClickPauseAfterLoss: false, autoClickDualBet: false};
+    const s = (S && S.settings) || {budget: '', lossLimit: '', profitTarget: 0, timeLimitMin: 60, newestSide: 'auto', alarmSound: true, autoReconnect: true, autoOpenGame: true, autoClick: false, autoClickNumber: 'auto', autoClickAmount: '', autoClickPauseAfterLoss: false, autoClickDualBet: false, autoClickSmartStreak: false, autoClickSmartStreakTrigger: 3, autoClickSmartStreakMult: 10};
     for (const k of ['budget', 'lossLimit', 'profitTarget', 'timeLimitMin', 'newestSide']) form.elements[k].value = s[k];
     form.elements.alarmSound.checked = s.alarmSound !== false;
     form.elements.autoReconnect.checked = s.autoReconnect !== false;
@@ -67,6 +67,9 @@
     form.elements.autoClickAmount.value = s.autoClickAmount > 0 ? s.autoClickAmount : '';
     form.elements.autoClickPauseAfterLoss.checked = s.autoClickPauseAfterLoss === true;
     form.elements.autoClickDualBet.checked = s.autoClickDualBet === true;
+    form.elements.autoClickSmartStreak.checked = s.autoClickSmartStreak === true;
+    form.elements.autoClickSmartStreakTrigger.value = String(s.autoClickSmartStreakTrigger || 3);
+    form.elements.autoClickSmartStreakMult.value = s.autoClickSmartStreakMult != null ? s.autoClickSmartStreakMult : 10;
     $('settingsErr').textContent = '';
     $('settings').showModal();
   }
@@ -83,6 +86,9 @@
     body.autoClickAmount = form.elements.autoClickAmount.value;
     body.autoClickPauseAfterLoss = form.elements.autoClickPauseAfterLoss.checked;
     body.autoClickDualBet = form.elements.autoClickDualBet.checked;
+    body.autoClickSmartStreak = form.elements.autoClickSmartStreak.checked;
+    body.autoClickSmartStreakTrigger = Number(form.elements.autoClickSmartStreakTrigger.value || 3);
+    body.autoClickSmartStreakMult = Number(form.elements.autoClickSmartStreakMult.value || 10);
     const r = await post('/api/settings', body);
     if (!r.ok) { $('settingsErr').textContent = r.error; return; }
     $('settings').close();
