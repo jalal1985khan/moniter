@@ -292,12 +292,27 @@
     $('ovTimerLbl').textContent = t > 0 ? 'BETS CLOSE' : 'CLOSED';
   }
 
+  let lastOvRevealKey = null, ovRevealTimer = null, ovRevealData = null;
   function renderOverlay(force) {
     const ov = $('ov');
     const show = ovOn && ['waiting', 'live', 'stale'].includes(S.capture.status);
     ov.hidden = !show;
     if (!show) return;
     const values = S.values || [];
+    const latest = S.recent && S.recent[0];
+    const rKey = latest ? `${latest.t}|${latest.n}|${latest.round || ''}` : null;
+    if (lastOvRevealKey === null) lastOvRevealKey = rKey;
+    else if (rKey && rKey !== lastOvRevealKey) {
+      lastOvRevealKey = rKey;
+      ovRevealData = { n: latest.n, round: latest.round || '', flipped: false };
+      clearTimeout(ovRevealTimer);
+      ovRevealTimer = setTimeout(() => { ovRevealData = null; renderOverlay(true); }, 3600);
+      requestAnimationFrame(() => {
+        if (ovRevealData) ovRevealData.flipped = true;
+        const card = ov.querySelector('.ov-card');
+        if (card) card.classList.add('flipped');
+      });
+    }
     const P = S.practice;
     const key = values.length + ':' + values.at(-1) + ':' + S.capture.balance + ':' + S.capture.timer + ':' + (S.liveValues || []).length
       + ':' + (P ? [P.active, P.rounds, P.bets.length, P.nextPick, P.nextOdds].join() : '');
@@ -333,7 +348,8 @@
       return;
     }
     ov.className = 'ov' + (ovSize === 'max' ? ' max' : '');
-    ov.innerHTML = `<h4>WIN % · LAST ${n} ROUNDS${timerTag}${S.capture.balance != null ? ` · BAL ${money(S.capture.balance)}` : ''}${btns}</h4><table><thead><tr><th>Player</th><th>True</th><th>Last ${n}</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>`
+    const revealHtml = ovRevealData ? `<div class="ov-reveal"><div class="ov-card${ovRevealData.flipped ? ' flipped' : ''}"><div class="ov-card-face ov-card-back">V32</div><div class="ov-card-face ov-card-front" style="background:${PLAYER_COLOR[ovRevealData.n] || '#2b6cb0'}">P${ovRevealData.n}</div></div><div class="ov-reveal-info"><b>Card revealed: Player ${ovRevealData.n}</b>${ovRevealData.round ? `<div class="muted">Round ${esc(ovRevealData.round)}</div>` : ''}</div></div>` : '';
+    ov.innerHTML = revealHtml + `<h4>WIN % · LAST ${n} ROUNDS${timerTag}${S.capture.balance != null ? ` · BAL ${money(S.capture.balance)}` : ''}${btns}</h4><table><thead><tr><th>Player</th><th>True</th><th>Last ${n}</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>`
       + pickStrip(likely, last, win)
       + `<div class="foot">Change = last ${n} − true, in points. Swings don't predict the next round.</div>`;
   }

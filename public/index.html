@@ -170,6 +170,13 @@ label.f small{color:var(--muted)}
   .hist-filters label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
   .hist-filters input[type="date"]{width:auto;min-width:140px}
   .hist-pager{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;font-size:12px;color:var(--muted)}
+  .ov-reveal{display:flex;align-items:center;gap:10px;margin-bottom:8px;padding:6px 8px;border-radius:8px;background:rgba(15,20,27,.85);border:1px solid rgba(255,255,255,.12);perspective:600px}
+  .ov-card{width:42px;height:58px;position:relative;transform-style:preserve-3d;transition:transform .65s cubic-bezier(.22,1,.36,1)}
+  .ov-card.flipped{transform:rotateY(180deg)}
+  .ov-card-face{position:absolute;inset:0;border-radius:6px;backface-visibility:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:800;border:1px solid rgba(255,255,255,.22);box-shadow:0 4px 12px rgba(0,0,0,.4)}
+  .ov-card-back{background:linear-gradient(135deg,#1d2b3a,#0f1722);color:#8fa3b8;font-size:11px;letter-spacing:.5px}
+  .ov-card-front{transform:rotateY(180deg);color:#fff;font-size:16px}
+  .ov-reveal-info{font-size:12px;line-height:1.3}
 </style>
 </head>
 <body>
