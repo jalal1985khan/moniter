@@ -161,6 +161,15 @@ label.f small{color:var(--muted)}
   .confetti-piece{position:absolute;top:-10px;width:8px;height:14px;border-radius:2px;z-index:19;pointer-events:none;animation:confettiFall 2.2s linear forwards}
   @keyframes winPop{0%{transform:translate(-50%,-50%) scale(.6);opacity:0}100%{transform:translate(-50%,-50%) scale(1);opacity:1}}
   @keyframes confettiFall{0%{transform:translateY(0) rotate(0deg);opacity:1}100%{transform:translateY(360px) rotate(540deg);opacity:0}}
+  .date-badge{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;background:#1d2530;border:1px solid var(--line);color:var(--text);font-size:12px;font-weight:500;vertical-align:middle}
+  .pick-cell{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+  .hit-badge{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;font-size:11px;font-weight:700}
+  .hit-badge.ok{background:rgba(46,204,113,.16);color:#2ecc71;border:1px solid rgba(46,204,113,.35)}
+  .hit-badge.no{background:rgba(231,76,60,.14);color:#e74c3c;border:1px solid rgba(231,76,60,.3)}
+  .hist-filters{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-bottom:10px}
+  .hist-filters label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+  .hist-filters input[type="date"]{width:auto;min-width:140px}
+  .hist-pager{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;font-size:12px;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -270,10 +279,13 @@ label.f small{color:var(--muted)}
     </section>
 
     <section class="card" id="latestCard">
-      <h2>Latest rounds <span class="muted">(real result vs predictions made before each round)</span></h2>
+      <div class="row" style="justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+        <h2 style="margin:0">Latest rounds <span class="date-badge" id="latestDate"></span></h2>
+        <span class="muted" style="font-size:12px">Last 10 games · updates live</span>
+      </div>
       <p class="muted" id="latestSum" style="margin-top:0"></p>
       <div style="overflow-x:auto">
-        <table class="vs-t"><thead><tr><th>Time</th><th>Round ID</th><th>Real result</th><th>Auto prediction</th><th></th><th>Hottest last 20</th><th></th><th>Repeat last</th><th></th><th>Pattern (last 2)</th><th></th><th>Always 11</th></tr></thead><tbody id="vsRows"></tbody></table>
+        <table class="vs-t"><thead><tr><th>Date &amp; Time</th><th>Round</th><th>Winner</th><th>Auto Pick</th><th>Hottest (20)</th><th>Repeat Last</th><th>Pattern (2)</th><th>Always 11</th></tr></thead><tbody id="vsRows"></tbody></table>
       </div>
     </section>
 
@@ -410,6 +422,30 @@ label.f small{color:var(--muted)}
         <a href="/api/rounds.csv" style="flex:0 0 auto"><button>Download CSV</button></a></div>
       <div class="strip" id="strip"></div>
       <p class="muted" style="margin-bottom:0">Newest first. A dashed ring marks a result captured after a gap (rounds may be missing before it).</p>
+    </section>
+
+    <section class="card" id="historyCard" style="margin-top:14px">
+      <div class="row" style="justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+        <h2 style="margin:0">Round history <span class="muted">(older games beyond the latest 10)</span></h2>
+        <span class="muted" id="histMeta" style="font-size:12px"></span>
+      </div>
+      <div class="hist-filters">
+        <label>From<input type="date" id="histFrom"></label>
+        <label>To<input type="date" id="histTo"></label>
+        <button type="button" class="primary" id="histFilterBtn">Filter</button>
+        <button type="button" id="histTodayBtn">Today</button>
+        <button type="button" id="histClearBtn">Clear</button>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="vs-t"><thead><tr><th>Date &amp; Time</th><th>Round</th><th>Winner</th><th>Auto Pick</th><th>Hottest (20)</th><th>Repeat Last</th><th>Pattern (2)</th><th>Always 11</th></tr></thead><tbody id="histRows"></tbody></table>
+      </div>
+      <div class="hist-pager">
+        <span id="histRangeText"></span>
+        <div class="row" style="gap:6px;flex:0 0 auto">
+          <button type="button" id="histPrev">← Prev</button>
+          <button type="button" id="histNext">Next →</button>
+        </div>
+      </div>
     </section>
   </div>
 </main>

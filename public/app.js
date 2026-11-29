@@ -538,6 +538,8 @@
   // Back odds read live from the V-32 table (null until betting has been open once).
   const liveOdds = () => (S.tableOdds && S.tableOdds.back) || null;
   const clockT = t => new Date(t).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+  const dateTimeT = t => new Date(t).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'});
+  const todayLabel = () => new Date().toLocaleDateString([], {weekday: 'short', month: 'short', day: 'numeric', year: 'numeric'});
   let vsKey = null;
   const ball = p => `<span class="ball" style="background:${PLAYER_COLOR[p]}">${p}</span>`;
   function renderVs() {
@@ -577,29 +579,88 @@
         + `<td class="${b.net > 0 ? 'ok' : b.net < 0 ? 'no' : ''}">${b.net == null ? '–' : signed(b.net * 100)}</td></tr>`;
     }).join('') || '<tr><td colspan="7">Waiting for rounds.</td></tr>';
     // Latest rounds: S.recent is newest first and matches the end of S.values.
-    const pickOf = name => V32.SYSTEMS[name];
+    if ($('latestDate')) $('latestDate').textContent = todayLabel();
     const rows = [];
-    const recent = (S.recent || []).slice(0, 15);
+    const recent = (S.recent || []).slice(0, 10);
     // Each prediction is made from the rounds before that row only. Auto re-chooses, before every
     // round, the method with the best record on your captured rounds so far.
     const tally = {auto: 0, hot: 0, rep: 0, pat: 0, p11: 0, n: 0};
-    const cell = (g, real, key) => { if (g === real) tally[key]++; return `<td>${ball(g)}</td><td class="${g === real ? 'ok' : 'no'}">${g === real ? '✓' : '✗'}</td>`; };
+    const hitBadge = ok => `<span class="hit-badge ${ok ? 'ok' : 'no'}" title="${ok ? 'Hit' : 'Miss'}">${ok ? '✓' : '✗'}</span>`;
+    const cell = (g, real, key, extra = '') => {
+      const ok = g === real;
+      if (ok && key) tally[key]++;
+      return `<td><span class="pick-cell">${ball(g)}${extra}${hitBadge(ok)}</span></td>`;
+    };
     recent.forEach((r, i) => {
       const idx = values.length - 1 - i;
       if (idx < 1 || values[idx] !== r.n) return;
       const hist = values.slice(0, idx);
       const auto = V32.autoChoose(hist), aPick = V32.SYSTEMS[auto.method](hist);
       tally.n++; if (r.n === 11) tally.p11++;
-      rows.push(`<tr><td>${clockT(r.t)}</td><td>${r.round || '–'}${r.gap ? ' <span class="muted" title="Rounds may be missing before this one">(after gap)</span>' : ''}</td><td>${ball(r.n)}</td>`
-        + `<td>${ball(aPick)} <small class="muted">${esc(auto.method.replace('Always ', ''))}</small></td><td class="${aPick === r.n ? 'ok' : 'no'}">${aPick === r.n ? '✓' : '✗'}</td>`
-        + cell(V32.SYSTEMS['Hottest in last 20'](hist), r.n, 'hot') + cell(V32.SYSTEMS['Repeat last winner'](hist), r.n, 'rep')
+      rows.push(`<tr><td>${dateTimeT(r.t)}</td><td>${r.round || '–'}${r.gap ? ' <span class="muted" title="Rounds may be missing before this one">(after gap)</span>' : ''}</td><td>${ball(r.n)}</td>`
+        + cell(aPick, r.n, 'auto', ` <small class="muted">${esc(auto.method.replace('Always ', ''))}</small>`)
+        + cell(V32.SYSTEMS['Hottest in last 20'](hist), r.n, 'hot')
+        + cell(V32.SYSTEMS['Repeat last winner'](hist), r.n, 'rep')
         + cell(V32.SYSTEMS['Pattern: after the last 2 results'](hist), r.n, 'pat')
-        + `<td class="${r.n === 11 ? 'ok' : 'no'}" style="opacity:.7">${r.n === 11 ? '✓' : '✗'}</td></tr>`);
-      if (aPick === r.n) tally.auto++;
+        + `<td>${hitBadge(r.n === 11)}</td></tr>`);
     });
-    $('latestSum').textContent = tally.n ? `Right in these ${tally.n} rounds: Auto ${tally.auto}, Hottest ${tally.hot}, Repeat ${tally.rep}, Pattern ${tally.pat}, Always 11 ${tally.p11}. Over all your rounds see "Predicted vs real result" below.` : '';
-    $('vsRows').innerHTML = rows.join('') || '<tr><td colspan="12">Waiting for rounds.</td></tr>';
+    $('latestSum').textContent = tally.n ? `Last ${tally.n} rounds: Auto ${tally.auto}/${tally.n} · Hottest ${tally.hot}/${tally.n} · Repeat ${tally.rep}/${tally.n} · Pattern ${tally.pat}/${tally.n} · Always 11 ${tally.p11}/${tally.n}` : '';
+    $('vsRows').innerHTML = rows.join('') || '<tr><td colspan="8">Waiting for rounds.</td></tr>';
+    if (typeof refreshHistoryOnTotal === 'function') refreshHistoryOnTotal(S.total || 0);
   }
+
+  let histOffset = 0;
+  const HIST_LIMIT = 50;
+  let lastHistTotal = null;
+  function refreshHistoryOnTotal(total) {
+    if (lastHistTotal === null) { lastHistTotal = total; loadHistory(0); return; }
+    if (total !== lastHistTotal) { lastHistTotal = total; loadHistory(histOffset); }
+  }
+  async function loadHistory(offset = 0) {
+    if (!$('histRows')) return;
+    histOffset = Math.max(0, offset);
+    const params = new URLSearchParams({ limit: String(HIST_LIMIT), offset: String(histOffset), excludeLatest: '10' });
+    const from = $('histFrom') && $('histFrom').value;
+    const to = $('histTo') && $('histTo').value;
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    try {
+      const res = await fetch('/api/history?' + params.toString());
+      if (!res.ok) return;
+      const data = await res.json();
+      const hitBadge = ok => `<span class="hit-badge ${ok ? 'ok' : 'no'}">${ok ? '✓' : '✗'}</span>`;
+      const pCell = (g, real, extra = '') => g == null ? '<td class="muted">–</td>' : `<td><span class="pick-cell">${ball(g)}${extra}${hitBadge(g === real)}</span></td>`;
+      $('histRows').innerHTML = (data.items || []).map(r => {
+        const p = r.preds;
+        return `<tr><td>${dateTimeT(r.t)}</td><td>${r.round || '–'}${r.gap ? ' <span class="muted">(after gap)</span>' : ''}</td><td>${ball(r.n)}</td>`
+          + (p ? pCell(p.auto, r.n, ` <small class="muted">${esc(p.autoMethod)}</small>`) + pCell(p.hot, r.n) + pCell(p.rep, r.n) + pCell(p.pat, r.n) + `<td>${hitBadge(r.n === 11)}</td>`
+            : '<td colspan="5" class="muted">First round (no prior data)</td>')
+          + '</tr>';
+      }).join('') || '<tr><td colspan="8" class="muted">No older rounds match this date range.</td></tr>';
+      const total = data.total || 0;
+      const start = total ? histOffset + 1 : 0;
+      const end = Math.min(total, histOffset + HIST_LIMIT);
+      if ($('histMeta')) $('histMeta').textContent = `${total} older rounds`;
+      if ($('histRangeText')) $('histRangeText').textContent = total ? `Showing ${start}–${end} of ${total}` : 'No results';
+      if ($('histPrev')) $('histPrev').disabled = histOffset <= 0;
+      if ($('histNext')) $('histNext').disabled = histOffset + HIST_LIMIT >= total;
+    } catch (_) {}
+  }
+  if ($('histFilterBtn')) $('histFilterBtn').onclick = () => loadHistory(0);
+  if ($('histTodayBtn')) $('histTodayBtn').onclick = () => {
+    const d = new Date();
+    const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if ($('histFrom')) $('histFrom').value = ymd;
+    if ($('histTo')) $('histTo').value = ymd;
+    loadHistory(0);
+  };
+  if ($('histClearBtn')) $('histClearBtn').onclick = () => {
+    if ($('histFrom')) $('histFrom').value = '';
+    if ($('histTo')) $('histTo').value = '';
+    loadHistory(0);
+  };
+  if ($('histPrev')) $('histPrev').onclick = () => loadHistory(Math.max(0, histOffset - HIST_LIMIT));
+  if ($('histNext')) $('histNext').onclick = () => loadHistory(histOffset + HIST_LIMIT);
 
   // ---------------------------------------------------------------- drawing
   function render() {

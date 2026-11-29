@@ -734,6 +734,40 @@ function createMonitor({
         return fs.createReadStream(path.join(__dirname, 'lib', 'game.js')).pipe(res);
       }
       if (pathname === '/api/state') return json(200, state());
+      if (pathname === '/api/history') {
+        const u = new URL(req.url, `http://${host}`);
+        const fromStr = u.searchParams.get('from');
+        const toStr = u.searchParams.get('to');
+        const limit = Math.min(500, Math.max(1, Number(u.searchParams.get('limit')) || 50));
+        const offset = Math.max(0, Number(u.searchParams.get('offset')) || 0);
+        const excludeLatest = u.searchParams.has('excludeLatest') ? Math.max(0, Number(u.searchParams.get('excludeLatest')) || 0) : 10;
+        const fromMs = fromStr ? new Date(fromStr + 'T00:00:00').getTime() : null;
+        const toMs = toStr ? new Date(toStr + 'T23:59:59.999').getTime() : null;
+        const poolEnd = Math.max(0, rounds.length - excludeLatest);
+        const matched = [];
+        for (let i = poolEnd - 1; i >= 0; i--) {
+          const r = rounds[i];
+          if (fromMs != null && !Number.isNaN(fromMs) && r.t < fromMs) continue;
+          if (toMs != null && !Number.isNaN(toMs) && r.t > toMs) continue;
+          matched.push({ r, idx: i });
+        }
+        const page = matched.slice(offset, offset + limit).map(({ r, idx }) => {
+          if (idx < 1) return { ...r, preds: null };
+          const hist = rounds.slice(Math.max(0, idx - 200), idx).map(x => x.n);
+          const auto = V32.autoChoose(hist);
+          return {
+            ...r,
+            preds: {
+              auto: V32.SYSTEMS[auto.method](hist),
+              autoMethod: auto.method.replace('Always ', ''),
+              hot: V32.SYSTEMS['Hottest in last 20'](hist),
+              rep: V32.SYSTEMS['Repeat last winner'](hist),
+              pat: V32.SYSTEMS['Pattern: after the last 2 results'](hist),
+            },
+          };
+        });
+        return json(200, { total: matched.length, offset, limit, items: page });
+      }
       if (pathname === '/api/rounds.csv') {
         return res.writeHead(200, { 'Content-Type': 'text/csv', 'Content-Disposition': 'attachment; filename="v32-rounds.csv"' }).end(csv());
       }
