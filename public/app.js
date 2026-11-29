@@ -752,8 +752,6 @@
       const h2 = card.querySelector('h2');
       if (!h2) return;
       const key = 'v32-acc-' + (card.id || ('c' + i));
-      const hdr = document.createElement('div');
-      hdr.className = 'card-acc-hdr';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'acc-btn';
@@ -762,8 +760,15 @@
         btn.textContent = closed ? '▸ Expand' : '▾ Collapse';
         try { localStorage.setItem(key, closed ? '1' : '0'); } catch (_) {}
       };
-      h2.parentNode.insertBefore(hdr, h2);
-      hdr.appendChild(h2);
+      let hdr = h2.parentElement;
+      if (hdr === card) {
+        hdr = document.createElement('div');
+        hdr.className = 'card-acc-hdr';
+        card.insertBefore(hdr, h2);
+        hdr.appendChild(h2);
+      } else {
+        hdr.classList.add('card-acc-hdr');
+      }
       hdr.appendChild(btn);
       let saved = false;
       try { saved = localStorage.getItem(key) === '1'; } catch (_) {}
