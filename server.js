@@ -477,7 +477,21 @@ function createMonitor({
       }
     }
 
-    const pick = chooseClick(settings.autoClickNumber, settings.autoClickAmount);
+    let targetNumber = settings.autoClickNumber, targetAmount = settings.autoClickAmount;
+    if (settings.autoClickSmartStreak) {
+      const step = V32.smartStreakStep(rounds.map(x => x.n), settings.autoClickAmount);
+      if (step && step.action === 'wait') {
+        lastAutoClickAction = { at: now, round: roundKey, ok: false, error: step.reason };
+        broadcast();
+        return;
+      }
+      if (step && step.action === 'bet') {
+        targetNumber = step.number;
+        targetAmount = step.amount;
+      }
+    }
+
+    const pick = chooseClick(targetNumber, targetAmount);
     if (pick.error) {
       lastAutoClickAction = { at: now, round: roundKey, ok: false, error: `Auto-click paused: ${pick.error}` };
       broadcast();

@@ -485,6 +485,7 @@ label.f small{color:var(--muted)}
     </div>
     <label class="row" style="font-size:13px;align-items:flex-start"><input name="autoClickPauseAfterLoss" type="checkbox" style="width:auto;flex:0 0 auto;margin-top:3px"> <span><b>After any losing bet, pause auto-click</b><small style="display:block">Resume on the next round after the auto-prediction matches a captured result. This waits for a hit; it cannot predict or improve the odds.</small></span></label>
     <label class="row" style="font-size:13px;align-items:flex-start"><input name="autoClickDualBet" type="checkbox" style="width:auto;flex:0 0 auto;margin-top:3px"> <span><b>Dual-Bet: bet both Win (Back) &amp; Loss (Lay)</b><small style="display:block">Also places a Lay bet on the coldest player (excluding the predicted winner) in the same round.</small></span></label>
+    <label class="row" style="font-size:13px;align-items:flex-start"><input name="autoClickSmartStreak" type="checkbox" style="width:auto;flex:0 0 auto;margin-top:3px"> <span><b>Smart 11-streak (10x on 3rd 11, then 10 after 11)</b><small style="display:block">Waits 1 round after 11 wins once, bets 10x on 11 if it wins twice, then resets to base amount and watches 10 after 11.</small></span></label>
     <p class="err" id="settingsErr"></p>
     <div class="row"><button type="button" id="cancelSettings">Cancel</button><button class="primary" type="submit">Save</button></div>
   </form>
