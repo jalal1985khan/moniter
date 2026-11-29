@@ -309,29 +309,72 @@
     return best;
   }
 
-  let lastOvRevealKey = null, ovRevealTimer = null, ovRevealData = null;
+  let lastOvRevealKey, ovRevealTimer = null, ovRevealRaf1 = 0, ovRevealRaf2 = 0, ovRevealSeq = 0, ovRevealData = null;
+  function clearOvReveal(revealSlot) {
+    clearTimeout(ovRevealTimer);
+    ovRevealTimer = null;
+    if (ovRevealRaf1) { cancelAnimationFrame(ovRevealRaf1); ovRevealRaf1 = 0; }
+    if (ovRevealRaf2) { cancelAnimationFrame(ovRevealRaf2); ovRevealRaf2 = 0; }
+    ovRevealSeq++;
+    ovRevealData = null;
+    if (revealSlot) revealSlot.replaceChildren();
+  }
+  function ensureOvContainers(ov) {
+    let revealSlot = ov.querySelector(':scope > .ov-reveal-slot');
+    let body = ov.querySelector(':scope > .ov-body');
+    if (!revealSlot || !body) {
+      revealSlot = document.createElement('div');
+      revealSlot.className = 'ov-reveal-slot';
+      body = document.createElement('div');
+      body.className = 'ov-body';
+      ov.replaceChildren(revealSlot, body);
+    }
+    return { revealSlot, body };
+  }
   function renderOverlay(force) {
+    if (!S) return;
     const ov = $('ov');
+    const { revealSlot, body } = ensureOvContainers(ov);
     const show = ovOn && ['waiting', 'live', 'stale'].includes(S.capture.status);
-    ov.hidden = !show;
-    if (!show) return;
     const values = S.values || [];
     const latest = S.recent && S.recent[0];
-    const rKey = latest ? `${latest.t}|${latest.n}|${latest.round || ''}` : null;
-    if (lastOvRevealKey === null) lastOvRevealKey = rKey;
+    const rKey = latest ? `${S.total || 0}|${latest.t}|${latest.n}|${latest.round || ''}` : '';
+    if (!show) {
+      ov.hidden = true;
+      ovKey = null;
+      lastOvRevealKey = rKey;
+      clearOvReveal(revealSlot);
+      return;
+    }
+    ov.hidden = false;
+    if (lastOvRevealKey === undefined) lastOvRevealKey = rKey;
     else if (rKey && rKey !== lastOvRevealKey) {
       lastOvRevealKey = rKey;
+      clearOvReveal(revealSlot);
+      const seq = ovRevealSeq;
       ovRevealData = { n: latest.n, round: latest.round || '', flipped: false };
-      clearTimeout(ovRevealTimer);
-      ovRevealTimer = setTimeout(() => { ovRevealData = null; renderOverlay(true); }, 3600);
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (ovRevealData) ovRevealData.flipped = true;
-        const card = ov.querySelector('.ov-card');
-        if (card) card.classList.add('flipped');
-      }));
+      revealSlot.innerHTML = `<div class="ov-reveal"><div class="ov-card"><div class="ov-card-face ov-card-back">V32</div><div class="ov-card-face ov-card-front" style="background:${PLAYER_COLOR[ovRevealData.n] || '#2b6cb0'}">P${ovRevealData.n}</div></div><div class="ov-reveal-info"><b>Card revealed: Player ${ovRevealData.n}</b>${ovRevealData.round ? `<div class="muted">Round ${esc(ovRevealData.round)}</div>` : ''}</div></div>`;
+      const card = revealSlot.querySelector('.ov-card');
+      if (card) void card.offsetWidth;
+      ovRevealTimer = setTimeout(() => {
+        if (seq !== ovRevealSeq) return;
+        clearOvReveal(revealSlot);
+      }, 3600);
+      ovRevealRaf1 = requestAnimationFrame(() => {
+        ovRevealRaf1 = 0;
+        if (seq !== ovRevealSeq) return;
+        ovRevealRaf2 = requestAnimationFrame(() => {
+          ovRevealRaf2 = 0;
+          if (seq !== ovRevealSeq) return;
+          if (ovRevealData) ovRevealData.flipped = true;
+          const c = revealSlot.querySelector('.ov-card');
+          if (c) c.classList.add('flipped');
+        });
+      });
     }
     const P = S.practice;
-    const key = values.length + ':' + values.at(-1) + ':' + S.capture.balance + ':' + S.capture.timer + ':' + (S.liveValues || []).length
+    const key = ovSize + ':' + values.length + ':' + values.at(-1) + ':' + rKey + ':' + S.capture.balance + ':' + S.capture.timer + ':' + (S.liveValues || []).length
+      + ':' + (S.tableOdds && S.tableOdds.at || '')
       + ':' + (P ? [P.active, P.rounds, P.bets.length, P.nextPick, P.nextOdds].join() : '');
     if (!force && key === ovKey) return;
     ovKey = key;
@@ -356,11 +399,10 @@
     const timerTag = S.capture.timer != null ? ` · <span class="${S.capture.timer <= 5 ? 'down' : 'up'}">⏳ ${S.capture.timer}s</span>` : '';
     const bestEv = bestValueBet(S.tableOdds, S.odds);
     const evTag = bestEv ? ` · <span class="${bestEv.ev >= 0 ? 'up' : 'flat'}">EV: ${esc(bestEv.label)} (${bestEv.ev >= 0 ? '+' : ''}${(bestEv.ev * 100).toFixed(1)}%)</span>` : '';
-    const revealHtml = ovRevealData ? `<div class="ov-reveal"><div class="ov-card${ovRevealData.flipped ? ' flipped' : ''}"><div class="ov-card-face ov-card-back">V32</div><div class="ov-card-face ov-card-front" style="background:${PLAYER_COLOR[ovRevealData.n] || '#2b6cb0'}">P${ovRevealData.n}</div></div><div class="ov-reveal-info"><b>Card revealed: Player ${ovRevealData.n}</b>${ovRevealData.round ? `<div class="muted">Round ${esc(ovRevealData.round)}</div>` : ''}</div></div>` : '';
     if (ovSize === 'min') {
       ov.className = 'ov min';
       const ac = V32.autoChoose(values), ap = V32.SYSTEMS[ac.method](values);
-      ov.innerHTML = revealHtml + `<div class="ov-mini"><span class="flat">auto</span> <span class="dot" style="background:${PLAYER_COLOR[ap]}"></span><b>P${ap}</b> <span class="flat">${esc(ac.method.replace('Always ', ''))}</span>`
+      body.innerHTML = `<div class="ov-mini"><span class="flat">auto</span> <span class="dot" style="background:${PLAYER_COLOR[ap]}"></span><b>P${ap}</b> <span class="flat">${esc(ac.method.replace('Always ', ''))}</span>`
         + `${last != null ? ` · last P${last}` : ''}`
         + `${S.capture.timer != null ? ` · ⏳ ${S.capture.timer}s` : ''}`
         + `${evTag}`
@@ -369,7 +411,7 @@
       return;
     }
     ov.className = 'ov' + (ovSize === 'max' ? ' max' : '');
-    ov.innerHTML = revealHtml + `<h4>WIN % · LAST ${n} ROUNDS${timerTag}${S.capture.balance != null ? ` · BAL ${money(S.capture.balance)}` : ''}${btns}</h4><table><thead><tr><th>Player</th><th>True</th><th>Last ${n}</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>`
+    body.innerHTML = `<h4>WIN % · LAST ${n} ROUNDS${timerTag}${S.capture.balance != null ? ` · BAL ${money(S.capture.balance)}` : ''}${btns}</h4><table><thead><tr><th>Player</th><th>True</th><th>Last ${n}</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>`
       + pickStrip(likely, last, win)
       + (bestEv ? `<div class="foot">Best value vs true odds: <b class="${bestEv.ev >= 0 ? 'up' : ''}">${esc(bestEv.label)} @ ${bestEv.odds} (${bestEv.ev >= 0 ? '+' : ''}${(bestEv.ev * 100).toFixed(1)}% EV)</b></div>` : '')
       + `<div class="foot">Change = last ${n} − true, in points. Swings don't predict the next round.</div>`;
@@ -698,6 +740,40 @@
   };
   if ($('histPrev')) $('histPrev').onclick = () => loadHistory(Math.max(0, histOffset - HIST_LIMIT));
   if ($('histNext')) $('histNext').onclick = () => loadHistory(histOffset + HIST_LIMIT);
+
+  // Accordion collapse/expand for all cards below Latest rounds
+  (function initCardAccordions() {
+    const latest = $('latestCard');
+    if (!latest) return;
+    const allCards = Array.from(document.querySelectorAll('main .card'));
+    const idxStart = allCards.indexOf(latest);
+    if (idxStart < 0) return;
+    allCards.slice(idxStart + 1).forEach((card, i) => {
+      const h2 = card.querySelector('h2');
+      if (!h2) return;
+      const key = 'v32-acc-' + (card.id || ('c' + i));
+      const hdr = document.createElement('div');
+      hdr.className = 'card-acc-hdr';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'acc-btn';
+      const setClosed = closed => {
+        card.classList.toggle('collapsed', closed);
+        btn.textContent = closed ? '▸ Expand' : '▾ Collapse';
+        try { localStorage.setItem(key, closed ? '1' : '0'); } catch (_) {}
+      };
+      h2.parentNode.insertBefore(hdr, h2);
+      hdr.appendChild(h2);
+      hdr.appendChild(btn);
+      let saved = false;
+      try { saved = localStorage.getItem(key) === '1'; } catch (_) {}
+      setClosed(saved);
+      hdr.addEventListener('click', e => {
+        if (e.target.closest('a,button:not(.acc-btn),input,select')) return;
+        setClosed(!card.classList.contains('collapsed'));
+      });
+    });
+  })();
 
   // ---------------------------------------------------------------- drawing
   function render() {
