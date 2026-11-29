@@ -157,6 +157,10 @@ label.f small{color:var(--muted)}
 .hit{color:var(--good)}.miss{color:var(--bad)}
 @keyframes pop{from{background:color-mix(in srgb,var(--accent) 25%,var(--card))}}
 .card.pop{animation:pop 1.2s ease-out}
+  .win-banner{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:20;background:rgba(15,23,42,.88);border:2px solid #22c55e;color:#fff;padding:12px 22px;border-radius:14px;font-size:20px;font-weight:800;letter-spacing:.3px;box-shadow:0 10px 30px rgba(0,0,0,.5);pointer-events:none;animation:winPop .35s ease-out}
+  .confetti-piece{position:absolute;top:-10px;width:8px;height:14px;border-radius:2px;z-index:19;pointer-events:none;animation:confettiFall 2.2s linear forwards}
+  @keyframes winPop{0%{transform:translate(-50%,-50%) scale(.6);opacity:0}100%{transform:translate(-50%,-50%) scale(1);opacity:1}}
+  @keyframes confettiFall{0%{transform:translateY(0) rotate(0deg);opacity:1}100%{transform:translateY(360px) rotate(540deg);opacity:0}}
 </style>
 </head>
 <body>

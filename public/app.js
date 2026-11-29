@@ -181,6 +181,26 @@
 
   // ---------------------------------------------------------------- live view
   let previewOn = false;
+  let lastCelebratedLen = null;
+  function triggerWinConfetti(winNum) {
+    const box = $('preview');
+    if (!box || !previewOn) return;
+    box.querySelectorAll('.win-banner,.confetti-piece').forEach(el => el.remove());
+    const banner = document.createElement('div');
+    banner.className = 'win-banner';
+    banner.textContent = `🎉 WIN: Player ${winNum}!`;
+    box.appendChild(banner);
+    const colors = ['#22c55e', '#facc15', '#38bdf8', '#f472b6', '#a78bfa'];
+    for (let i = 0; i < 28; i++) {
+      const p = document.createElement('div');
+      p.className = 'confetti-piece';
+      p.style.left = `${5 + Math.random() * 90}%`;
+      p.style.background = colors[i % colors.length];
+      p.style.animationDelay = `${(Math.random() * 0.4).toFixed(2)}s`;
+      box.appendChild(p);
+    }
+    setTimeout(() => { banner.remove(); box.querySelectorAll('.confetti-piece').forEach(el => el.remove()); }, 2600);
+  }
   function preview(active) {
     if (active === previewOn) return;
     previewOn = active;
@@ -578,6 +598,14 @@
   // ---------------------------------------------------------------- drawing
   function render() {
     const c = S.capture;
+    const vals = S.values || [];
+    if (lastCelebratedLen === null) lastCelebratedLen = vals.length;
+    else if (vals.length > lastCelebratedLen) {
+      lastCelebratedLen = vals.length;
+      const last = vals[vals.length - 1];
+      const pred = vals.length >= 2 ? V32.autoPrediction(vals.slice(0, -1)).number : null;
+      if (pred && last === pred) triggerWinConfetti(last);
+    }
     const pill = $('statusPill');
     pill.textContent = {stopped: 'Stopped', starting: 'Opening…', waiting: 'Waiting for the game', live: 'Live', stale: 'No new rounds – check the game', error: 'Error'}[c.status] || c.status;
     pill.className = 'pill ' + (c.status === 'live' ? 'live' : c.status === 'error' ? 'error' : c.status === 'stale' ? 'stale' : '');
