@@ -255,7 +255,13 @@
     const lastCell = last == null ? '<span class="flat">waiting</span>'
       : `<b>P${last} won</b> · ${lastAuto == null ? '' : lastAuto === last ? '<span class="up">✓ auto hit</span> ' : `<span class="down">✗ auto missed</span> <span class="flat">(picked P${lastAuto})</span> `}`;
     const rateCell = aN ? `<b>${pct(aHits / aN)}</b> <span class="flat">auto · ${aHits} of ${aN}</span> &nbsp; <b>${pct(b11 / Math.max(1, live.length))}</b> <span class="flat">always ${best} · ${b11} of ${live.length}</span>` : '<span class="flat">waiting for the first round</span>';
-    return `<div class="pick"><div><span class="k">Next round · auto</span><b>Player ${nextPick}</b> <span class="flat">· ${esc(nextAuto.method)}${nextAuto.hitRate != null ? ` (${pct(nextAuto.hitRate)} over last ${nextAuto.rounds})` : ''}</span></div>`
+    const oddsBack = (S.odds && S.odds.back) || {};
+    const playersBar = V32.PLAYERS.map(p => {
+      const o = oddsBack[p] ? ` @ ${oddsBack[p]}` : '';
+      return p === nextPick ? `<b>▶ ${p}+${o}</b>` : `<span class="flat">${p}+${o}</span>`;
+    }).join(' &nbsp;·&nbsp; ');
+    return `<div class="pick"><div><span class="k">Table players</span>${playersBar}</div>`
+      + `<div><span class="k">Next round · auto</span><b>Player ${nextPick}</b> <span class="flat">· ${esc(nextAuto.method)}${nextAuto.hitRate != null ? ` (${pct(nextAuto.hitRate)} over last ${nextAuto.rounds})` : ''}</span></div>`
       + `<div><span class="k">Best odds</span>Player ${best} · ${pct(win[best])} · fair odds ${(1 / win[best]).toFixed(2)}</div>`
       + `<div><span class="k">Last round</span>${lastCell}</div><div><span class="k">Hit rate (this capture)</span>${rateCell}</div>${autoplayCell()}</div>`;
   }
