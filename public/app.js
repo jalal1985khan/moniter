@@ -181,7 +181,7 @@
 
   // ---------------------------------------------------------------- live view
   let previewOn = false;
-  let lastCelebratedLen = null;
+  let lastCelebratedKey = null;
   function triggerWinConfetti(winNum) {
     const box = $('preview');
     if (!box || !previewOn) return;
@@ -599,12 +599,14 @@
   function render() {
     const c = S.capture;
     const vals = S.values || [];
-    if (lastCelebratedLen === null) lastCelebratedLen = vals.length;
-    else if (vals.length > lastCelebratedLen) {
-      lastCelebratedLen = vals.length;
-      const last = vals[vals.length - 1];
+    const latest = S.recent && S.recent[0];
+    const latestKey = latest ? `${latest.t}|${latest.n}|${latest.round || ''}` : null;
+    if (lastCelebratedKey === null) lastCelebratedKey = latestKey;
+    else if (latestKey && latestKey !== lastCelebratedKey) {
+      lastCelebratedKey = latestKey;
+      const last = latest.n;
       const pred = vals.length >= 2 ? V32.autoPrediction(vals.slice(0, -1)).number : null;
-      if (pred && last === pred) triggerWinConfetti(last);
+      if (pred && last === pred) setTimeout(() => triggerWinConfetti(last), 50);
     }
     const pill = $('statusPill');
     pill.textContent = {stopped: 'Stopped', starting: 'Opening…', waiting: 'Waiting for the game', live: 'Live', stale: 'No new rounds – check the game', error: 'Error'}[c.status] || c.status;
