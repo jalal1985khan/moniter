@@ -122,12 +122,16 @@ function recordBet() {
   const b = {player: p, amount: amt, time: Date.now()};
   window.__demo.placedBets.push(b);
   window.__demo.lastBet = b;
-  if (!window.__demo.suppressReceipt) {
+  // Test switches: receiptDelay (ms before the game shows the bet), receiptOutside (list it outside
+  // the My Bet box, as some tables do) and debitOnly (no row, only the balance drops by the stake).
+  const D = window.__demo, odds = document.querySelector(`.btn-back[data-player="${p}"]`).textContent.trim();
+  setTimeout(() => {
+    if (D.debitOnly) { D.setBalance(bal - amt); return; }
+    if (D.suppressReceipt) return;
     const row = document.createElement('div');
-    const odds = document.querySelector(`.btn-back[data-player="${p}"]`).textContent.trim();
     row.textContent = `Player ${p} · ${odds} · ₹${amt}`;
-    document.getElementById('myBetRows').append(row);
-  }
+    (D.receiptOutside ? document.body : document.getElementById('myBetRows')).append(row);
+  }, D.receiptDelay || 0);
   document.getElementById('slipStatus').textContent = `Bet placed: P${p} @ ₹${amt}`;
   return b;
 }

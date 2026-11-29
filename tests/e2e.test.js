@@ -38,7 +38,7 @@ test('end to end with a real browser', async t => {
   const base = `http://localhost:${port}`;
   const post = (p, body = {}) => fetch(base + p, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).then(r => r.json());
   const game = () => m.gamePages().find(p => p.url().includes('/demo'));
-  const demo = fn => game().evaluate(fn);
+  const demo = (fn, arg) => game().evaluate(fn, arg);
   const truth = () => demo(() => window.__demo.history.slice());
   const settle = async () => { // Wait until the monitor has read the table's current row.
     const want = await truth();
@@ -169,6 +169,19 @@ test('end to end with a real browser', async t => {
       assert.strictEqual(noReceipt.unconfirmed, true);
       assert.match(noReceipt.error, /My Bet did not confirm/i);
       await demo(() => { window.__demo.suppressReceipt = false; window.__demo.lastBet = null; });
+
+      // Live tables can take a few seconds to list the bet, may list it outside the "My Bet" box,
+      // or may only debit the balance. Each of these is still a confirmed bet.
+      await demo(() => { window.__demo.receiptDelay = 3000; window.__demo.receiptOutside = true; });
+      const slow = await post('/api/click', {number: 11, amount: 20});
+      assert.strictEqual(slow.ok, true, `a bet listed after 3 s outside the My Bet box is confirmed: ${slow.error}`);
+      assert.strictEqual(slow.verified, true);
+      await demo(() => { Object.assign(window.__demo, {receiptDelay: 0, receiptOutside: false, debitOnly: true}); });
+      const balBefore = await demo(() => Number(document.getElementById('bal').textContent));
+      const debit = await post('/api/click', {number: 11, amount: 20});
+      assert.strictEqual(debit.ok, true, `a balance drop of exactly the stake confirms the bet: ${debit.error}`);
+      assert.strictEqual(debit.receipt.via, 'balance');
+      await demo(b => { window.__demo.debitOnly = false; window.__demo.setBalance(b); window.__demo.lastBet = null; }, balBefore);
 
       // The dashboard's one-time button must click the actual bet control and submit the stake.
       // Include a misleading "My Bet" button before an unlabeled BET control: generic substring
