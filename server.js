@@ -33,36 +33,114 @@ const STATIC = {
   '/charts.js': ['charts.js', 'text/javascript; charset=utf-8'],
 };
 const MAX_SENT_ROUNDS = 5000;
+const SYNC_SOURCE = /^[a-f0-9-]{36}$/;
+const SYNC_ROUND = /^[a-z0-9_-]{1,40}$/i;
+const QUOTE_MISSES = new Set(['capture-gap', 'batched-results', 'ambiguous-market', 'expired-quote', 'unreadable-clock', 'no-open-price']);
+const CAPTURE_GAP_REASONS = new Set(['disconnect', 'missing-result-strip', 'restart-overlap', 'result-strip-overlap', 'unchanged-result-strip', 'capture-timeout']);
+
+function syncQuote(quote, resultTime) {
+  if (!quote || typeof quote.round !== 'string' || !SYNC_ROUND.test(quote.round) ||
+      !Number.isSafeInteger(quote.t) || quote.t < 0 || quote.t > resultTime ||
+      !Number.isInteger(quote.remaining) || quote.remaining < 6 || quote.remaining > 30) return null;
+  const back = Object.fromEntries(V32.PLAYERS.map(player => [player, quote.back?.[player]]));
+  if (!Object.values(back).every(value => Number.isFinite(value) && value > 1 && value < 1000)) return null;
+  const result = { round: quote.round, t: quote.t, remaining: quote.remaining, back };
+  const paper = quote.paper;
+  if (paper?.version === 1 && paper.action === 'pick' && V32.isPlayer(paper.number) && paper.price === back[paper.number]) {
+    result.paper = { version: 1, action: 'pick', number: paper.number, price: paper.price };
+    if (Number.isFinite(paper.commissionPct) && paper.commissionPct >= 0 && paper.commissionPct <= 100) {
+      result.paper.commissionPct = paper.commissionPct;
+    }
+  } else if (paper?.version === 1 && paper.action === 'skip') {
+    result.paper = { version: 1, action: 'skip' };
+    if (Object.values(V32.PAPER_SKIP_REASONS).includes(paper.reason)) result.paper.reason = paper.reason;
+  }
+  return result;
+}
 
 function createMonitor({
-  port = 4330,
+  port = 4331,
   dataDir = path.join(__dirname, 'data'),
+  store = createStore(dataDir),
   profileDir = path.join(__dirname, 'browser-profile'),
   headless = false,
+  embedded = null,
+  apiKey = null,
+  dataOnly = false,
   launch = null, // Tests pass their own browser launcher.
   demo = false, // Serves /demo, a practice table used only by the end-to-end tests.
   staleMs = 150000, // No new round for this long while live = warn on the dashboard.
   odds = exactOdds(),
+  autoClickRandom = Math.random,
+  observationState = null,
 } = {}) {
-  const store = createStore(dataDir);
   let settings = store.loadSettings();
   let rounds = store.loadRounds();
   let session = store.loadSession();
+  let desktopAutoClickSession = null;
+  const autoClickEnabled = () => !!settings?.autoClick &&
+    (!embedded || (!!session?.active && desktopAutoClickSession === session));
   let practice = store.loadPractice();
+  if (!observationState && practice?.active && (practice.marketRound || practice.nextOdds)) {
+    practice = { ...practice, marketRound: null, nextOdds: null };
+    store.savePractice(practice);
+  }
   let tableOdds = store.loadTableOdds(); // The latest odds read from the table: {back, lay, odd, even, at}. // Practice autoplay: pretend bets scored on real results.
+  const imported = new Set(rounds.map(row => row.syncId).filter(Boolean));
   let url = store.loadUrl();
+  const usesRidersCard32 = () => /^https?:\/\/(?:www\.)?ridersexch\.com\/casino\/card32(?:[/?#]|$)/i.test(url);
   let capture = { status: 'stopped', note: 'Enter the game address and click Start capture.', lastSnapshotAt: 0, lastRoundAt: 0, round: null, balance: null, timer: null, side: null };
   let lastStrip = null; // The "Last Result" row as last read, in page order.
-  let resumeGap = false; // The next new result follows a break in capture.
+  let pendingGapReason = null, lastReadableStripAt = 0;
+  let briefStripLossAt = null;
+  let stripGapTiming = null;
   let context = null, stopping = false, gamePage = null, gameFrame = null;
-  let lastAutoClickRound = null, lastAutoClickAction = null, autoClicking = false, autoClickTries = {}, pendingAutoClickRound = null;
+  let clickInProgress = false, captureGeneration = 0;
+  const receiptHoldMessage = 'Auto-click paused: the last submission or its result could not be verified. Check My Bet before turning Auto-click off and back on.';
+  const betTracking = store.loadBetTracking();
+  function holdBetForReview(reason) {
+    settings ||= {};
+    settings.autoClickReceiptHold = true;
+    settings.autoClickReceiptHoldReason = reason;
+    store.saveSettings(settings);
+  }
+  if (betTracking.submitting) {
+    holdBetForReview('interrupted-submission');
+    betTracking.submitting = false;
+    store.saveBetTracking(betTracking);
+  }
+  let lastAutoClickRound = null, lastAutoClickAction = settings?.autoClickReceiptHold
+    ? { ok: false, error: receiptHoldMessage } : null, autoClicking = false;
+  let timedRound = null, market = null;
+  let lastConfirmedAutoBet = null;
+  let roundQuote = null, ambiguousQuote = false;
+  let quotedMarketClosedAt = null, nextMarketRound = null;
+  let openPriceWithoutClock = false;
+  let settledQuoteRound = null;
+  const unchangedStripMarkets = new Set();
   let autoClickWaitingForPrediction = !!(settings && settings.autoClickWaitingForPrediction);
   let autoClickRecoveryHits = 0;
-  const pendingConfirmedBets = [];
+  const pendingConfirmedBets = betTracking.pending;
   const clients = new Set(), viewers = new Set();
   let frame = null, castPage = null, castSession = null, lastFrameAt = 0, grabbing = false;
+  let zeroSince = 0;
+
+  if (observationState) {
+    ({
+      capture, lastStrip, pendingGapReason, lastReadableStripAt, briefStripLossAt, stripGapTiming,
+      market, roundQuote, ambiguousQuote, quotedMarketClosedAt, nextMarketRound, openPriceWithoutClock,
+      settledQuoteRound,
+    } = observationState);
+    zeroSince = observationState.zeroSince ?? 0;
+    for (const round of observationState.unchangedStripMarkets) unchangedStripMarkets.add(round);
+  }
 
   // ---------------------------------------------------------------- state sent to the page
+  function currentPaperQuote() {
+    return capture.status === 'live' && roundQuote && !ambiguousQuote && !nextMarketRound &&
+      market?.round === roundQuote.round && market.remaining > 5 ? roundQuote : null;
+  }
+
   function state() {
     const values = rounds.slice(-MAX_SENT_ROUNDS);
     return {
@@ -70,6 +148,7 @@ function createMonitor({
       session: session && { ...session, status: V32.sessionStatus(settings || {}, session) },
       sessionRounds: session && session.active ? rounds.filter(r => r.t >= session.startedAt).length : 0,
       total: rounds.length,
+      paperRevision: currentPaperQuote()?.t ?? null,
       liveValues: capture.startedAt ? rounds.filter(r => r.t >= capture.startedAt).map(r => r.n) : [],
       values: values.map(r => r.n),
       gaps: values.map((r, i) => (r.gap ? i : -1)).filter(i => i >= 0),
@@ -77,12 +156,16 @@ function createMonitor({
       pastSessions: store.loadFinishedSessions().slice(-30).reverse(),
       practice, practiceMethods: [V32.AUTO, ...Object.keys(V32.SYSTEMS)], tableOdds,
       autoClick: {
-        enabled: !!(settings && settings.autoClick),
+        configured: !!settings?.autoClick,
+        enabled: autoClickEnabled(),
         number: (settings && settings.autoClickNumber) || 'auto',
         amount: (settings && settings.autoClickAmount > 0) ? settings.autoClickAmount : null,
         pauseAfterLoss: !!(settings && settings.autoClickPauseAfterLoss),
         waitingForPrediction: autoClickWaitingForPrediction,
+        receiptHold: !!settings?.autoClickReceiptHold,
+        receiptHoldReason: settings?.autoClickReceiptHold ? settings.autoClickReceiptHoldReason : null,
         lastAction: lastAutoClickAction,
+        lastConfirmedBet: lastConfirmedAutoBet,
       },
     };
   }
@@ -102,12 +185,22 @@ function createMonitor({
       store.saveSettings(settings);
     }
   }
-  function rememberConfirmedBet(number, amount) {
-    pendingConfirmedBets.push({number: Number(number), amount: Number(amount), afterRoundCount: rounds.length});
+  function trackBetResult(result, number, amount, afterRoundCount, marketRound) {
+    if (result.ok && rounds.length === afterRoundCount) {
+      pendingConfirmedBets.push({number: Number(number), amount: Number(amount), afterRoundCount,
+        ...(usesRidersCard32() ? { marketRound: marketRound ?? null } : {})});
+    } else if (result.unconfirmed || result.ok) {
+      holdBetForReview(result.ok ? 'unmatched-result' : 'unconfirmed-submission');
+    }
+    if (betTracking.submitting || result.ok) {
+      betTracking.submitting = false;
+      store.saveBetTracking(betTracking);
+    }
   }
   function settleConfirmedBets(rows) {
     if (!rows.length) return;
     let history = rounds.map(x => x.n);
+    const pendingBefore = pendingConfirmedBets.length;
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i], roundIndex = rounds.length + i;
       const wasWaiting = autoClickWaitingForPrediction;
@@ -117,8 +210,13 @@ function createMonitor({
         const bet = pendingConfirmedBets[j];
         if (roundIndex < bet.afterRoundCount) continue;
         pendingConfirmedBets.splice(j, 1);
-        if (row.gap) unknown = true;
+        const requiresMarketId = Object.hasOwn(bet, 'marketRound') || usesRidersCard32();
+        if (row.gap || (requiresMarketId && (!bet.marketRound || row.quote?.round !== bet.marketRound))) unknown = true;
         else if (row.n !== bet.number) lost = true;
+      }
+      if (unknown) {
+        holdBetForReview('unmatched-result');
+        lastAutoClickAction = { at: Date.now(), ok: false, error: receiptHoldMessage };
       }
       const gate = V32.advanceAutoClickLossGate(wasWaiting, {
         pauseAfterLoss: !!(settings && settings.autoClickPauseAfterLoss),
@@ -129,8 +227,8 @@ function createMonitor({
         if (!autoClickWaitingForPrediction) setAutoClickWaitingForPrediction(true);
         lastAutoClickAction = {
           at: Date.now(), ok: false, number: null, amount: null,
-          error: unknown
-            ? 'Auto-click paused: a confirmed bet crossed a capture gap, so its result is unknown. Waiting for 2 prediction matches.'
+          error: settings?.autoClickReceiptHold
+            ? receiptHoldMessage
             : `Auto-click paused after a loss. Watching & analysing until auto-prediction hits 2 times (0/2).`,
         };
       } else if (gate.matched) {
@@ -141,7 +239,7 @@ function createMonitor({
           lastAutoClickAction = {
             at: Date.now(), ok: true, number: null, amount: null,
             error: null,
-            note: `Pattern confirmed (2/2 prediction hits). Resuming auto-click.`,
+            note: 'Two predictions matched captured results. The loss pause has cleared.',
           };
         } else {
           lastAutoClickAction = {
@@ -155,6 +253,7 @@ function createMonitor({
       }
       history.push(row.n);
     }
+    if (pendingConfirmedBets.length !== pendingBefore) store.saveBetTracking(betTracking);
   }
   const setCapture = patch => { capture = { ...capture, ...patch }; broadcast(); };
 
@@ -179,6 +278,12 @@ function createMonitor({
     if (startBalance == null) return { ok: false, error: 'Your balance could not be read from the game yet. Type it in to start.' };
     const t0 = Date.now();
     session = { active: true, startedAt: t0, startBalance, balance: startBalance, balanceFrom: typed != null ? 'typed' : 'game', alarm: null, settings: { ...settings }, balances: [{ t: t0, b: startBalance }] };
+    if (embedded) {
+      desktopAutoClickSession = settings.autoClick ? session : null;
+      timedRound = null;
+      lastConfirmedAutoBet = null;
+      if (!settings.autoClickReceiptHold && !autoClickWaitingForPrediction) lastAutoClickAction = null;
+    }
     saveSession(); broadcast();
     return { ok: true };
   }
@@ -209,9 +314,9 @@ function createMonitor({
   }
 
   // ---------------------------------------------------------------- snapshots from the game
-  function onSnapshot(snap) {
+  function onSnapshot(snap, observedAt = Date.now()) {
     if (!snap || typeof snap !== 'object') return;
-    const now = Date.now();
+    const now = observedAt;
     const observedRound = snap.round ? String(snap.round).slice(0, 40) : null;
     const roundChanged = !!(observedRound && observedRound !== capture.round);
     const patch = { lastSnapshotAt: now };
@@ -228,7 +333,52 @@ function createMonitor({
       tableOdds = { ...next, at: now };
       if (changed) store.saveTableOdds(tableOdds);
     }
-    const onTable = Array.isArray(snap.results) && snap.results.filter(v => V32.isPlayer(Number(v))).length >= 5;
+    const onTable = !snap.disconnected && Array.isArray(snap.results) && snap.results.filter(v => V32.isPlayer(Number(v))).length >= 5;
+    if (onTable) {
+      lastReadableStripAt = now;
+      if (stripGapTiming && stripGapTiming.readableAt === null) {
+        stripGapTiming.readableAt = now;
+        if (observedRound !== nextMarketRound) briefStripLossAt = null;
+        if (pendingGapReason === 'disconnect') {
+          patch.note = 'The results strip is readable again. Waiting for the next result to record the capture gap.';
+        }
+      }
+    }
+    const stripMissing = Object.hasOwn(snap, 'results') && !onTable;
+    if (stripMissing || snap.disconnected) {
+      market = null;
+      if (stripGapTiming?.readableAt != null) briefStripLossAt = null;
+      if (lastStrip && (roundChanged || snap.disconnected)) {
+        const retainQuote = !snap.disconnected && !pendingGapReason && usesRidersCard32() && roundQuote &&
+          quotedMarketClosedAt !== null && !ambiguousQuote && observedRound !== roundQuote.round &&
+          (!nextMarketRound || nextMarketRound === observedRound) && now - lastReadableStripAt <= 2000;
+        pendingGapReason = snap.disconnected ? 'disconnect' : pendingGapReason || 'missing-result-strip';
+        if (snap.disconnected && stripGapTiming?.readableAt != null) stripGapTiming = null;
+        if (pendingGapReason === 'missing-result-strip' || pendingGapReason === 'disconnect') {
+          stripGapTiming ||= { missingAt: now, readableAt: null };
+        }
+        patch.resultGapPending = true;
+        patch.note = 'The result strip was unavailable during a round change or disconnect. Waiting for a readable result.';
+        if (retainQuote) {
+          briefStripLossAt = now;
+          nextMarketRound = observedRound;
+        } else {
+          briefStripLossAt = null;
+          roundQuote = null;
+          ambiguousQuote = false;
+          quotedMarketClosedAt = null;
+          nextMarketRound = null;
+        }
+      }
+    }
+    const readingOpenMarket = onTable && observedRound && okTable(o?.back) &&
+      Number.isInteger(snap.timer) && snap.timer > 5 && snap.timer <= 30;
+    const readingClosedMarket = onTable && observedRound && !okTable(o?.back) &&
+      (snap.marketClosed === true || snap.timer === 0);
+    if (onTable && observedRound && roundQuote && quotedMarketClosedAt !== null && observedRound !== roundQuote.round) {
+      if (nextMarketRound && nextMarketRound !== observedRound) ambiguousQuote = true;
+      else nextMarketRound = observedRound;
+    }
     // While the page (or the table) is loading, the game can show "Bal: 0". A drop to 0 from a real
     // balance is only believed once it has been showing for 8 seconds; until then it's ignored.
     let balOk = Number.isFinite(snap.balance);
@@ -241,8 +391,8 @@ function createMonitor({
       if ((capture.firstBalance == null || capture.firstBalance <= 0) && onTable && snap.balance > 0) patch.firstBalance = snap.balance; // for "change since capture started"
       patch.balance = snap.balance; setBalance(snap.balance, 'game');
     }
-    const strip = Array.isArray(snap.results) ? snap.results.map(Number).filter(V32.isPlayer) : null;
-    if (strip && strip.length >= 5) {
+    if (onTable) {
+      const strip = snap.results.map(Number).filter(V32.isPlayer);
       // From "stale", only a new round counts as being back (a balance change alone doesn't).
       if (capture.status !== 'live' && capture.status !== 'stale') { patch.status = 'live'; patch.liveAt = now; patch.note = 'Reading results live.'; }
       const side = settings && settings.newestSide !== 'auto' ? settings.newestSide : 'auto';
@@ -253,27 +403,89 @@ function createMonitor({
         // First reading after (re)starting capture: line the row up with the saved rounds, so
         // rounds that finished while the monitor was off are added, or the break is marked.
         r = V32.resumeResults(rounds.slice(-30).map(x => x.n), strip, side === 'auto' ? capture.side || 'auto' : side, fallback);
-        if (r.gap) { resumeGap = true; r = { added: [], gap: false, side: null }; }
+        if (r.gap) { pendingGapReason ||= 'restart-overlap'; r = { added: [], gap: false, side: null }; }
       } else {
         r = V32.newResults(lastStrip, strip, side, fallback);
       }
       if (r.side && side === 'auto') patch.side = r.side;
       lastStrip = strip;
       if (r.added.length) {
-        const gapFirst = r.gap || resumeGap;
-        resumeGap = false;
+        const stripLossMs = briefStripLossAt === null || stripGapTiming?.readableAt == null
+          ? null : stripGapTiming.readableAt - briefStripLossAt;
+        const recoveredStrip = stripLossMs !== null && stripLossMs >= 0 && stripLossMs <= 2000 &&
+          pendingGapReason === 'missing-result-strip' && observedRound === nextMarketRound &&
+          !ambiguousQuote && !r.gap && r.added.length === 1;
+        if (recoveredStrip) pendingGapReason = null;
+        briefStripLossAt = null;
+        const gapReason = pendingGapReason || (r.gap ? 'result-strip-overlap' : null);
+        const gapFirst = !!gapReason;
+        const unresolvedResultGap = capture.resultGapPending;
+        pendingGapReason = null;
+        unchangedStripMarkets.clear();
+        patch.resultGapPending = false;
         // Rounds found on resume finished while capture was off: their Round IDs aren't known.
         // A Round ID already given to the previous result isn't reused: the row moved before the
         // header changed (for example right after a reconnect), so this result's ID isn't known.
-        let label = resuming ? null : (patch.round || capture.round);
+        // RidersExch's header can already show the next market. Use the attributed
+        // quote below for its finished round ID, or leave the ID unknown.
+        let label = resuming || usesRidersCard32() ? null : (patch.round || capture.round);
         if (label && rounds.length && rounds[rounds.length - 1].round === label) label = null;
-        const rows = r.added.map((n, i) => ({ n, t: now, round: i === r.added.length - 1 ? label : null, ...(gapFirst && i === 0 ? { gap: true } : {}) }));
+        const rows = r.added.map((n, i) => ({ n, t: now, round: i === r.added.length - 1 ? label : null, ...(gapFirst && i === 0 ? { gap: true, gapReason } : {}) }));
+        if (recoveredStrip) rows[0].stripRecoveryMs = stripLossMs;
+        if ((gapReason === 'missing-result-strip' || gapReason === 'disconnect') &&
+            stripGapTiming?.readableAt >= stripGapTiming?.missingAt) {
+          rows[0].stripUnavailableMs = stripGapTiming.readableAt - stripGapTiming.missingAt;
+        }
+        stripGapTiming = null;
+        // RidersExch can advance its header before either the new odds or clock is readable.
+        const delayedResult = quotedMarketClosedAt !== null && observedRound !== roundQuote?.round &&
+          nextMarketRound === observedRound && (readingOpenMarket || readingClosedMarket || usesRidersCard32());
+        const quoteCurrent = roundQuote && (now - roundQuote.t <= 75000 ||
+          (quotedMarketClosedAt !== null && (observedRound === roundQuote.round || delayedResult) &&
+            now - quotedMarketClosedAt <= staleMs));
+        if (!resuming && !gapFirst && rows.length === 1 && roundQuote && !ambiguousQuote &&
+            (!nextMarketRound || delayedResult) && quoteCurrent) {
+          rows[0].round = roundQuote.round;
+          rows[0].quote = roundQuote;
+          settledQuoteRound = roundQuote.round;
+        } else {
+          const reason = resuming || gapFirst ? 'capture-gap'
+            : rows.length > 1 ? 'batched-results'
+            : ambiguousQuote || (nextMarketRound && !delayedResult) ? 'ambiguous-market'
+            : roundQuote ? 'expired-quote'
+            : openPriceWithoutClock ? 'unreadable-clock' : 'no-open-price';
+          for (const row of rows) row.quoteMiss = reason;
+          if (reason === 'expired-quote' || reason === 'ambiguous-market') {
+            rows[0].quoteMissDetail = {
+              quoteAgeSeconds: Math.round((now - roundQuote.t) / 1000),
+              observedClose: quotedMarketClosedAt !== null,
+              sameMarket: observedRound === roundQuote.round,
+              nextMarketOpen: !!readingOpenMarket,
+              ...(reason === 'ambiguous-market' ? {
+                quotedRound: roundQuote.round,
+                firstSuccessor: nextMarketRound,
+                observedRound,
+                nextMarketClosed: !!readingClosedMarket,
+                conflictingMarket: ambiguousQuote,
+              } : {}),
+            };
+          }
+        }
+        roundQuote = null;
+        ambiguousQuote = false;
+        quotedMarketClosedAt = null;
+        nextMarketRound = null;
+        openPriceWithoutClock = false;
         settleConfirmedBets(rows);
         // Practice autoplay settles its pretend bet on each new result, in order.
         if (practice && practice.active) {
           let hist = rounds.map(x => x.n);
           for (const row of rows) {
-            practice = V32.practiceStep(practice, hist, row.n, { gap: !!row.gap, round: row.round, now, odds: tableOdds && tableOdds.back });
+            const quote = row.quote;
+            const matched = quote && quote.round === practice.marketRound && quote.t >= practice.startedAt;
+            practice = V32.practiceStep({ ...practice, nextOdds: matched ? quote.back[practice.nextPick] : null },
+              hist, row.n, { gap: !!row.gap, round: matched ? quote.round : row.round, now });
+            practice.marketRound = null;
             hist = hist.concat(row.n);
             if (!practice.active) break;
           }
@@ -283,24 +495,65 @@ function createMonitor({
         store.appendRounds(rows);
         patch.lastRoundAt = now;
         if (capture.status === 'stale') { patch.status = 'live'; patch.note = 'Rounds are arriving again.'; }
-        if (gapFirst) patch.note = r.gap
+        if (recoveredStrip) patch.note = 'The result strip recovered within the same market transition.';
+        else if (unresolvedResultGap) patch.note = 'Results are moving again. The first new result is marked after a capture gap.';
+        else if (gapFirst) patch.note = r.gap
           ? `More rounds passed than the row holds; the whole row was added and marked as a gap (${new Date(now).toLocaleTimeString()}).`
           : 'Capture restarted: rounds played while it was off are missing, so the first new result is marked as a gap.';
         else if (/gap|restarted/.test(capture.note || '')) patch.note = 'Reading results live.';
-        if (settings && settings.autoClick) {
-          setTimeout(() => checkAndTriggerAutoClick(patch.round || snap.round || capture.round), 1000);
+      }
+    }
+
+    // A countdown and unlocked odds must come from the same table reading.
+    if (roundChanged) market = null;
+    if (onTable && observedRound) {
+      if (!patch.lastRoundAt && roundQuote && !nextMarketRound && !ambiguousQuote &&
+          observedRound === roundQuote.round && readingClosedMarket &&
+          now - (quotedMarketClosedAt ?? roundQuote.t) <= staleMs) quotedMarketClosedAt = now;
+      if (okTable(o?.back) && !Number.isInteger(snap.timer) && !patch.lastRoundAt) openPriceWithoutClock = true;
+      market = okTable(o?.back) && Number.isInteger(snap.timer) && snap.timer >= 0 && snap.timer <= 30
+        ? { round: observedRound, remaining: snap.timer, at: now }
+        : null;
+      if (market?.remaining > 5 && !patch.lastRoundAt && observedRound !== settledQuoteRound &&
+          !capture.resultGapPending) {
+        unchangedStripMarkets.add(observedRound);
+        // The header may lead the results panel by a round. Several distinct open
+        // markets without a result shift are evidence of an unresolved capture gap.
+        if (unchangedStripMarkets.size >= 4) {
+          pendingGapReason ||= 'unchanged-result-strip';
+          patch.resultGapPending = true;
+          patch.note = 'Several rounds opened without a readable result change. Auto-click is paused until results can be read again.';
+          roundQuote = null;
+          ambiguousQuote = false;
+          quotedMarketClosedAt = null;
+          nextMarketRound = null;
+        }
+      }
+      if (market?.remaining > 5 && !patch.lastRoundAt && observedRound !== settledQuoteRound &&
+          !pendingGapReason && !capture.resultGapPending && !patch.resultGapPending) {
+        if (!roundQuote) {
+          const back = Object.fromEntries(V32.PLAYERS.map(p => [p, Number(o.back[p])]));
+          const { next: paper, paperEvidence } = V32.reviewQuotedRounds(
+            rounds.filter(row => !row.syncId), back, settings?.historyCommissionPct ?? null, odds.exact ? odds.win : null
+          );
+          roundQuote = { round: observedRound, t: now, remaining: market.remaining, back, paper, paperEvidence };
+          store.savePaperDecision(roundQuote);
+          if (practice?.active) {
+            practice = { ...practice, marketRound: observedRound, nextOdds: back[practice.nextPick] ?? null };
+            store.savePractice(practice);
+          }
+        } else if (roundQuote.round !== observedRound && quotedMarketClosedAt === null) {
+          ambiguousQuote = true;
         }
       }
     }
-    // Publish the newly observed round before a trigger/retry uses it as its guard key.
-    setCapture(patch);
-    if (settings && settings.autoClick) {
-      if (roundChanged) checkAndTriggerAutoClick(observedRound);
-      else if (snap.odds && snap.odds.back) {
-        // Trigger from fresh odds only; the cached odds may belong to a locked round.
-        checkAndTriggerAutoClick(capture.round || null);
-      }
+    if (practice?.active && practice.marketRound &&
+        (ambiguousQuote || patch.resultGapPending || !roundQuote || roundQuote.round !== practice.marketRound)) {
+      practice = { ...practice, marketRound: null, nextOdds: null };
+      store.savePractice(practice);
     }
+    setCapture(patch);
+    if (settings?.autoClick) checkAndTriggerAutoClick();
   }
 
   // ---------------------------------------------------------------- live view of the game
@@ -321,26 +574,96 @@ function createMonitor({
     finally { grabbing = false; }
   }, 600);
 
+  // Remote input from the desktop app's Live view: you log in and open the table without seeing the
+  // server's own browser window. x and y are fractions (0-1) of the picture, so the picture's size
+  // doesn't matter. Only the page being shown is touched.
+  const INPUT_KEYS = new Set(['Enter', 'Backspace', 'Delete', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Space']);
+  async function remoteInput(b) {
+    const page = castPage;
+    if (!page) return { ok: false, error: 'The game window is not open. Click Start capture first.' };
+    const at = async () => {
+      const x = Number(b.x), y = Number(b.y);
+      if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) throw Object.assign(new Error('Bad position'), { statusCode: 400 });
+      const [w, h] = await page.evaluate(() => [innerWidth, innerHeight]);
+      return [Math.round(x * w), Math.round(y * h)];
+    };
+    switch (b.type) {
+      case 'click': {
+        const [x, y] = await at();
+        await page.mouse.click(x, y, { button: b.button === 'right' ? 'right' : 'left', clickCount: b.double ? 2 : 1 });
+        break;
+      }
+      case 'wheel': {
+        const [x, y] = await at();
+        const clamp = v => Math.max(-2000, Math.min(2000, Number(v) || 0));
+        await page.mouse.move(x, y);
+        await page.mouse.wheel(clamp(b.dx), clamp(b.dy));
+        break;
+      }
+      case 'key': {
+        if (!INPUT_KEYS.has(b.key)) return { ok: false, error: 'That key is not supported.' };
+        await page.keyboard.press(b.key === 'Space' ? ' ' : b.key);
+        break;
+      }
+      case 'text': {
+        const text = String(b.text || '');
+        if (!text || text.length > 500) return { ok: false, error: 'Type up to 500 characters at a time.' };
+        await page.keyboard.insertText(text);
+        break;
+      }
+      case 'back': await page.goBack({ timeout: 8000 }).catch(() => { }); break;
+      case 'reload': await page.reload({ timeout: 15000 }).catch(() => { }); break;
+      default: return { ok: false, error: 'Unknown input.' };
+    }
+    lastFrameAt = 0;   // let the next grab show the result straight away
+    return { ok: true };
+  }
+
   // Watchdog: if the table stops producing rounds (logged out, table closed, connection lost),
   // say so on the dashboard so you can fix it before missing much.
   const staleTimer = setInterval(() => {
-    if (capture.status !== 'live') return;
+    if (capture.status === 'waiting' && capture.startedAt &&
+        Date.now() - capture.startedAt > staleMs && !capture.waitingWarning) {
+      setCapture({
+        waitingWarning: true,
+        note: 'No result strip has been read since capture started. Open the game window and check that you are signed in and on 32 Cards.',
+      });
+      return;
+    }
+    if (capture.status !== 'live' && capture.status !== 'stale') return;
     const since = Math.max(capture.lastRoundAt || 0, capture.liveAt || 0);
-    if (since && Date.now() - since > staleMs) {
-      setCapture({ status: 'stale', staleAt: Date.now(), note: `No new round for ${Math.round((Date.now() - since) / 60000)} min. The game may have logged you out or left the table: check the game window (Show game window).` });
+    const now = Date.now();
+    const lostReadings = now - lastReadableStripAt > staleMs && !capture.resultGapPending;
+    if (since && now - since > staleMs && (capture.status === 'live' || lostReadings)) {
+      if (lostReadings) {
+        pendingGapReason ||= 'capture-timeout';
+        market = null;
+        roundQuote = null;
+        ambiguousQuote = false;
+        quotedMarketClosedAt = null;
+        nextMarketRound = null;
+        if (practice?.active && practice.marketRound) {
+          practice = { ...practice, marketRound: null, nextOdds: null };
+          store.savePractice(practice);
+        }
+      }
+      setCapture({ status: 'stale', staleAt: capture.status === 'stale' ? capture.staleAt : now,
+        ...(lostReadings ? { resultGapPending: true } : {}),
+        note: `No new round for ${Math.round((now - since) / 60000)} min. The game may have logged you out or left the table: check the game window (Show game window).` });
     }
   }, Math.min(5000, staleMs));
 
-  // Keep-awake: many sites sign you out after a few minutes without mouse movement. Every 40 s the
-  // pointer is moved by one pixel in the top-left corner of the game window. It never clicks or types.
+  // Keep-awake: the game signs you out ("Disconnection due to inactivity") after a few minutes
+  // without mouse movement. Every 40 s the pointer is moved by one pixel over the game picture.
+  // It never clicks or types. The desktop app's game view counts too.
   let nudge = 0;
   const awakeTimer = setInterval(async () => {
-    const page = gamePage || castPage;
-    if (!page || !context) return;
-    try { nudge ^= 1; await page.mouse.move(2 + nudge, 2 + nudge); } catch { }
+    const page = embedded?.page() || (context ? gamePage || castPage : null);
+    if (!page?.mouse) return;
+    try { nudge ^= 1; await page.mouse.move(320 + nudge, 320 + nudge); } catch { }
   }, 40000);
 
-  let ownPageWarnedAt = 0, zeroSince = 0;
+  let ownPageWarnedAt = 0;
 
   // Auto-reconnect: when the game shows "Disconnection due to inactivity", click that dialog's own
   // "Reconnect" button, and nothing else. At most once every 15 s and 20 times an hour; can be
@@ -354,7 +677,7 @@ function createMonitor({
   let openingAt = 0;
   async function autoOpenGame(page) {
     if (settings && settings.autoOpenGame === false) return;
-    if (!context || capture.status === 'live' || Date.now() - openingAt < 20000) return;
+    if ((!context && !embedded?.page()) || capture.status === 'live' || Date.now() - openingAt < 20000) return;
     let u = '';
     try { u = page.url(); } catch { return; }
     if (!/broplay247\.com\/virtual-games/i.test(u)) return;
@@ -388,87 +711,136 @@ function createMonitor({
     if (reconnects.length >= 20) { setCapture({ note: 'The game keeps disconnecting; auto-reconnect paused for this hour. Click Reconnect in the game window.' }); return; }
     reconnecting = true;
     try {
-      const btn = frame.getByText('Reconnect', { exact: true }).first();
-      await btn.click({ timeout: 5000 });
+      const controls = frame.getByText('Reconnect', { exact: true });
+      const count = await controls.count();
+      let button = null;
+      for (let i = 0; i < count; i++) {
+        const candidate = controls.nth(i);
+        if (await candidate.isVisible()) {
+          button = candidate;
+          break;
+        }
+      }
+      if (!button) throw new Error('No visible Reconnect button');
+      await button.click({ timeout: 5000 });
       reconnectAt = now; // a successful click waits 15 s before the next; a failed one retries
       reconnects.push(now);
-      setCapture({ reconnects: (capture.reconnects || 0) + 1, lastReconnectAt: now, note: `The game disconnected for inactivity; reconnected automatically at ${new Date(now).toLocaleTimeString()}.` });
+      setCapture({ reconnects: (capture.reconnects || 0) + 1, lastReconnectAt: now,
+        ...(stripGapTiming?.readableAt == null ? { note: 'Clicked Reconnect. Waiting for the results strip to become readable.' } : {}),
+      });
     } catch (e) {
       setCapture({ note: 'The game disconnected for inactivity and the Reconnect button could not be clicked yet; retrying. You can also click it in the game window.' });
     } finally { reconnecting = false; }
   }
 
   // ---------------------------------------------------------------- in-game number and amount clicker
-  async function clickGameNumberAndAmount(number, amount) {
-    const page = gamePage || castPage || (context && context.pages()[0]);
-    if (!page || !context) return { ok: false, error: 'The game window is not open. Start capture first.' };
-    const targetFrame = await Clicker.findGameFrame(page, gameFrame);
-    if (!targetFrame) return { ok: false, error: 'The game frame could not be found in the browser window.' };
-    return await Clicker.executeClick(targetFrame, number, amount, { odds: tableOdds, side: arguments[2] || 'back' });
+  async function clickGameNumberAndAmount(number, amount, side = 'back', submissionTimeLeft, expectedRound, minimumOdds) {
+    const page = embedded?.page() || gamePage || castPage || context?.pages()[0];
+    if (!page || stopping) return { ok: false, error: 'The game window is not open. Start capture first.' };
+    if (clickInProgress) return { ok: false, error: 'A game action is already in progress.' };
+    clickInProgress = true;
+    try {
+      const targetFrame = await Clicker.findGameFrame(page, gameFrame);
+      if (!targetFrame) return { ok: false, error: 'The game frame could not be found in the browser window.' };
+      return await Clicker.executeClick(targetFrame, number, amount, {
+        odds: tableOdds, side, submissionTimeLeft, expectedRound, minimumOdds,
+        beforeSubmit() {
+          betTracking.submitting = true;
+          store.saveBetTracking(betTracking);
+        },
+      });
+    } catch (error) {
+      return { ok: false, error: error.message, unconfirmed: true };
+    } finally {
+      clickInProgress = false;
+    }
   }
 
-  // The player and amount to bet: the amount always comes from you; "auto" player = the pick made from
-  // the rounds captured from your game. Nothing is filled in with a default.
+  function chooseHistoryBet() {
+    const quote = currentPaperQuote();
+    const paper = quote?.paper;
+    const commission = settings?.historyCommissionPct ?? null;
+    if (commission === 100) {
+      return { error: 'History-based bet skipped: a 100% exchange fee leaves no profit on a win.' };
+    }
+    if (paper?.action === 'pick' && quote.paperEvidence?.lowerReturn > 0 &&
+        (paper.commissionPct ?? null) === commission) {
+      return { number: paper.number, minimumOdds: paper.price };
+    }
+    return { error: paper?.reason || 'History-based bet skipped: no qualifying recent paper return at the configured fee.' };
+  }
+
+  function choosePredictionBet() {
+    if (!rounds.length) return { error: 'Prediction-based bet skipped: no rounds captured yet.' };
+    const history = rounds.map(x => x.n);
+    const pickMethod = V32.SYSTEMS[V32.autoChoose(history).method];
+    const num = typeof pickMethod === 'function' ? pickMethod(history) : null;
+    return [8, 9, 10, 11].includes(num) ? { number: num } : { error: 'Prediction-based bet skipped: no prediction pick.' };
+  }
+
   function chooseClick(number, amount) {
     const amt = Number(amount);
     if (!(amt > 0)) return { error: 'enter the amount to bet (₹).' };
-    let num = Number(number);
     if (!number || number === 'auto') {
-      if (!rounds.length) return { error: 'no rounds captured yet, so there is no prediction pick. Choose a player.' };
-      const history = rounds.map(x => x.n);
-      const choice = V32.autoChoose(history);
-      // autoChoose selects a strategy; it does not return the player's number.
-      // Apply that strategy to the captured history before validating the bet.
-      const pickMethod = V32.SYSTEMS[choice.method];
-      num = typeof pickMethod === 'function' ? pickMethod(history) : null;
+      return { ...chooseHistoryBet(), amount: amt };
     }
+    if (number === 'prediction') return { ...choosePredictionBet(), amount: amt };
+    const num = Number(number);
     if (![8, 9, 10, 11].includes(num)) return { error: 'choose Player 8, 9, 10 or 11.' };
     return { number: num, amount: amt };
   }
 
-  async function checkAndTriggerAutoClick(triggerRound) {
-    if (!settings || !settings.autoClick || !context || stopping) return;
+  function betSubmissionWindow(roundKey, minimumOdds, automated, stake) {
+    const generation = captureGeneration;
+    const startedSession = session;
+    return () => {
+      if (generation !== captureGeneration || stopping ||
+          (automated && (!autoClickEnabled() || (embedded && startedSession !== session))) ||
+          capture.status !== 'live' || pendingGapReason || capture.resultGapPending || capture.round !== roundKey || market?.round !== roundKey) return 0;
+      if (minimumOdds && (currentPaperQuote()?.round !== roundKey ||
+          (roundQuote.paper.commissionPct ?? null) !== (settings?.historyCommissionPct ?? null))) return 0;
+      if (settings?.autoClickReceiptHold || (settings?.autoClickPauseAfterLoss && autoClickWaitingForPrediction)) return 0;
+      if (session?.active && V32.sessionStatus(settings, session)?.reached) return 0;
+      if (automated && !V32.fitsSessionLossLimit(settings, session, capture.balance, stake)) return 0;
+      const age = Date.now() - market.at;
+      if (age > 1750 || market.remaining <= 2) return 0;
+      return Math.max(0, (market.remaining - 2) * 1000 - age);
+    };
+  }
 
+  async function checkAndTriggerAutoClick() {
+    if (!autoClickEnabled() || (!context && !embedded?.page()) || stopping) return;
+
+    if (settings.autoClickReceiptHold || ((settings.autoClickPauseAfterLoss || usesRidersCard32()) && pendingConfirmedBets.length)) return;
     if (settings.autoClickPauseAfterLoss && autoClickWaitingForPrediction) {
       lastAutoClickAction = {
         at: Date.now(), ok: false,
-        error: 'Auto-click paused after a loss. Waiting for the auto-prediction to match a captured result.',
+        error: `Auto-click paused after a loss. Waiting for two prediction hits (${autoClickRecoveryHits}/2).`,
       };
       broadcast();
       return;
     }
-
-    const knownRound = triggerRound || capture.round;
-    const sequence = rounds.length + 1;
-    // Do not label our local capture count as if it were the game's Round ID.
-    const roundKey = knownRound ? String(knownRound) : `capture-${sequence}`;
-    // Delayed retries belong only to the round that scheduled them.
-    if (capture.round && roundKey !== String(capture.round)) return;
-    if (autoClicking) {
-      if (lastAutoClickRound !== roundKey) pendingAutoClickRound = roundKey;
-      return;
-    }
-    if (lastAutoClickRound === roundKey) return;
 
     const now = Date.now();
+    const roundKey = capture.round;
+    if (!roundKey || capture.status !== 'live' || pendingGapReason || capture.resultGapPending || market?.round !== roundKey ||
+        market.remaining <= 5 || now - market.at > 1750 || lastAutoClickRound === roundKey) return;
 
-    if (capture.status !== 'live' || !capture.lastSnapshotAt || now - capture.lastSnapshotAt > 5000) {
-      lastAutoClickAction = {
-        at: now,
-        round: roundKey,
-        ok: false,
-        error: 'Auto-click paused: waiting for a fresh live game reading.',
-      };
-      broadcast();
-      return;
+    if (timedRound?.round !== roundKey) {
+      if (market.remaining < 25) return;
+      // Start somewhere between 25 and 14 seconds left. Opening the slip, typing the stake and
+      // pressing Place Bet takes several seconds, and submission stops at 5 seconds left, so a
+      // later start often ran out of time.
+      timedRound = { round: roundKey, target: 14 + Math.floor(autoClickRandom() * 12) };
     }
+    if (market.remaining > timedRound.target || autoClicking) return;
 
     if (session && session.active) {
       const st = V32.sessionStatus(settings, session);
       if (st && st.reached) {
         lastAutoClickAction = {
           at: now,
-          round: triggerRound,
+          round: roundKey,
           ok: false,
           error: `Auto-click paused: session ${st.reached} limit reached.`,
         };
@@ -478,7 +850,30 @@ function createMonitor({
     }
 
     let targetNumber = settings.autoClickNumber, targetAmount = settings.autoClickAmount;
-    if (settings.autoClickSmartStreak) {
+    let minimumOdds;
+    if (!targetNumber || targetNumber === 'auto') {
+      const historyBet = chooseHistoryBet();
+      if (historyBet.error) {
+        lastAutoClickRound = roundKey;
+        lastAutoClickAction = {
+          at: now, round: roundKey, ok: false,
+          error: historyBet.error,
+        };
+        broadcast();
+        return;
+      }
+      targetNumber = historyBet.number;
+      minimumOdds = historyBet.minimumOdds;
+    } else if (targetNumber === 'prediction') {
+      const predictionBet = choosePredictionBet();
+      if (predictionBet.error) {
+        lastAutoClickRound = roundKey;
+        lastAutoClickAction = { at: now, round: roundKey, ok: false, error: predictionBet.error };
+        broadcast();
+        return;
+      }
+      targetNumber = predictionBet.number;
+    } else if (settings.autoClickSmartStreak) {
       const step = V32.smartStreakStep(rounds.map(x => x.n), settings.autoClickAmount, {
         trigger: settings.autoClickSmartStreakTrigger,
         mult: settings.autoClickSmartStreakMult,
@@ -502,6 +897,15 @@ function createMonitor({
     }
     const num = pick.number, amt = pick.amount;
 
+    if (!V32.fitsSessionLossLimit(settings, session, capture.balance, amt)) {
+      lastAutoClickAction = {
+        at: now, round: roundKey, number: num, amount: amt, ok: false,
+        error: 'Auto-click paused: the balance is unavailable or this stake exceeds the remaining session limit.',
+      };
+      broadcast();
+      return;
+    }
+
     if (capture.balance != null && capture.balance > 0 && capture.balance < amt) {
       lastAutoClickAction = {
         at: now,
@@ -515,47 +919,29 @@ function createMonitor({
       return;
     }
 
-    if (!(roundKey in autoClickTries)) autoClickTries = { [roundKey]: 0 };
     lastAutoClickRound = roundKey;
     autoClicking = true;
+    const generation = captureGeneration;
+    const betSession = session;
+    const afterRoundCount = rounds.length;
+    const submissionTimeLeft = betSubmissionWindow(roundKey, minimumOdds, true, amt);
     try {
-      await new Promise(r => setTimeout(r, 150));
-      if (capture.round && roundKey !== String(capture.round)) {
-        lastAutoClickRound = null;
-        return;
+      const res = await clickGameNumberAndAmount(num, amt, 'back', submissionTimeLeft, roundKey, minimumOdds);
+      trackBetResult(res, num, amt, afterRoundCount, roundKey);
+      if (res.ok && res.verified && generation === captureGeneration && (!embedded || session === betSession)) {
+        lastConfirmedAutoBet = { number: num, amount: amt, round: roundKey };
       }
-      const res = await clickGameNumberAndAmount(num, amt);
       lastAutoClickAction = {
         at: Date.now(),
         round: roundKey,
         number: num,
         amount: amt,
         ok: res.ok,
-        error: res.ok ? null : res.error,
+        error: settings?.autoClickReceiptHold ? receiptHoldMessage : res.ok ? null : res.error,
         detail: res,
       };
-      if (res.ok) {
-        rememberConfirmedBet(num, amt);
-        const roundLabel = knownRound ? `game round ${roundKey}` : `capture sequence ${sequence} (game Round ID unavailable)`;
-        let note = `Auto-click confirmed in My Bet: Player ${num} (Back), ₹${amt}, ${roundLabel}.`;
-        if (settings.autoClickDualBet) {
-          const loserNum = V32.autoLoserPrediction(rounds.map(x => x.n), num);
-          if ([8, 9, 10, 11].includes(loserNum) && loserNum !== num) {
-            const layRes = await performClick(loserNum, amt, 'lay').catch(e => ({ ok: false, error: e.message }));
-            note += layRes.ok
-              ? ` Dual Lay confirmed: Player ${loserNum}, ₹${amt}.`
-              : ` Dual Lay on Player ${loserNum} skipped: ${layRes.error || 'failed'}.`;
-          }
-        }
-        setCapture({ note });
-      } else if (res.closed && (autoClickTries[roundKey] = (autoClickTries[roundKey] || 0) + 1) < 30) {
-        // The round changed before betting opened (odds still locked): try this round again shortly.
-        lastAutoClickAction.error = `Waiting for betting to open (try ${autoClickTries[roundKey]} of 30): ${res.error}`;
-        lastAutoClickRound = null;
-        setTimeout(() => {
-          if (lastAutoClickRound === null && settings && settings.autoClick
-              && (!capture.round || roundKey === String(capture.round))) checkAndTriggerAutoClick(roundKey);
-        }, 300);
+      if (res.ok && !settings?.autoClickReceiptHold) {
+        setCapture({ note: `Auto-click confirmed in My Bet: Player ${num} (Back), ₹${amt}, game round ${roundKey}.` });
       }
     } catch (e) {
       lastAutoClickAction = {
@@ -569,11 +955,7 @@ function createMonitor({
     } finally {
       autoClicking = false;
       broadcast();
-      const queuedRound = pendingAutoClickRound;
-      pendingAutoClickRound = null;
-      if (queuedRound && settings && settings.autoClick && capture.round === queuedRound) {
-        setTimeout(() => checkAndTriggerAutoClick(queuedRound), 0);
-      }
+
     }
   }
   function isOwnPage(u) {
@@ -644,10 +1026,24 @@ function createMonitor({
     let u;
     try { u = new URL(String(rawUrl || '').trim()); } catch { }
     if (!u || !['http:', 'https:'].includes(u.protocol)) return { ok: false, error: 'Enter the full game address, starting with https://' };
-    if (context) await stop('');
+    if (embedded || context) await stop('');
     url = u.href; store.saveUrl(url);
     lastStrip = null;
-    setCapture({ status: 'starting', note: 'Opening the game window…', url, lastSnapshotAt: 0, startedAt: Date.now(), firstBalance: null });
+    setCapture({ status: 'starting', note: 'Opening the game window…', url, lastSnapshotAt: 0, lastRoundAt: 0, waitingWarning: false, startedAt: Date.now(), firstBalance: null });
+    if (embedded) {
+      setCapture({ status: 'waiting', note: 'Open the game in the Live tab to capture results.' });
+      try {
+        const landed = await embedded.open(url);
+        if (capture.status === 'waiting' && usesRidersCard32() &&
+            /^https?:\/\/(?:www\.)?ridersexch\.com\/(?:[?#].*)?$/i.test(landed || '')) {
+          setCapture({ note: 'RidersExch opened its homepage. Sign in if prompted, then open 32 Cards in the Live tab to capture results.' });
+        }
+        return { ok: true };
+      } catch (e) {
+        setCapture({ status: 'error', note: e.message });
+        return { ok: false, error: e.message };
+      }
+    }
     try { context = await openBrowser(); }
     catch (e) { context = null; setCapture({ status: 'error', note: e.message }); return { ok: false, error: e.message }; }
     const ctx = context;
@@ -700,11 +1096,27 @@ function createMonitor({
   }
 
   async function stop(note = 'Capture stopped.') {
+    captureGeneration++;
+    lastConfirmedAutoBet = null;
+    briefStripLossAt = null;
+    stripGapTiming = null;
+    lastReadableStripAt = 0;
+    market = null;
+    roundQuote = null;
+    ambiguousQuote = false;
+    quotedMarketClosedAt = null;
+    nextMarketRound = null;
+    openPriceWithoutClock = false;
+    unchangedStripMarkets.clear();
+    if (practice?.active && (practice.marketRound || practice.nextOdds)) {
+      practice = { ...practice, marketRound: null, nextOdds: null };
+      store.savePractice(practice);
+    }
     const ctx = context;
     context = null; castPage = null; castSession = null; gamePage = null; gameFrame = null; frame = null; lastStrip = null;
     stopping = true;
-    try { if (ctx) await ctx.close(); } catch { } finally { stopping = false; }
-    setCapture({ status: 'stopped', note });
+    try { if (embedded) await embedded.close(); else if (ctx) await ctx.close(); } catch { } finally { stopping = false; }
+    setCapture({ status: 'stopped', resultGapPending: false, note });
     return { ok: true };
   }
 
@@ -727,6 +1139,7 @@ function createMonitor({
     // Local use only: other websites can't drive it (checked by Host, and by Origin on POST).
     const host = String(req.headers.host || '');
     const allowed = [`localhost:${boundPort}`, `127.0.0.1:${boundPort}`];
+    if (apiKey && req.headers.authorization !== `Bearer ${apiKey}`) { res.writeHead(401).end(); return; }
     if (!allowed.includes(host)) { res.writeHead(403).end('forbidden'); return; }
     if (req.method === 'POST' && req.headers.origin && !allowed.map(h => `http://${h}`).includes(req.headers.origin)) { res.writeHead(403).end('forbidden'); return; }
     const { pathname } = new URL(req.url, `http://${host}`);
@@ -751,6 +1164,19 @@ function createMonitor({
         return fs.createReadStream(path.join(__dirname, 'lib', 'game.js')).pipe(res);
       }
       if (pathname === '/api/state') return json(200, state());
+      if (pathname === '/api/history/strategy-review') {
+        const source = new URL(req.url, `http://${host}`).searchParams.get('source');
+        if (source !== null && !SYNC_SOURCE.test(source)) return json(400, { ok: false, error: 'Invalid round source.' });
+        let reviewRows = rounds.filter(row => !row.syncId);
+        if (source) {
+          const prefix = `${source}:`;
+          const index = row => Number(row.syncId.slice(prefix.length));
+          reviewRows = rounds.filter(row => row.syncId?.startsWith(prefix)).sort((a, b) => index(a) - index(b))
+            .map((row, i, rows) => index(row) !== (i ? index(rows[i - 1]) + 1 : 0) ? { ...row, gap: true } : row);
+        }
+        return json(200, { ...V32.reviewQuotedRounds(reviewRows, null, settings?.historyCommissionPct ?? null, odds.win),
+          currentPaper: !source ? currentPaperQuote()?.paper ?? null : null });
+      }
       if (pathname === '/api/history') {
         const u = new URL(req.url, `http://${host}`);
         const fromStr = u.searchParams.get('from');
@@ -769,8 +1195,20 @@ function createMonitor({
           matched.push({ r, idx: i });
         }
         const page = matched.slice(offset, offset + limit).map(({ r, idx }) => {
-          if (idx < 1) return { ...r, preds: null };
-          const hist = rounds.slice(Math.max(0, idx - 200), idx).map(x => x.n);
+          const isBoundary = row => row.gap || (row.round && row.quote?.round && row.round !== row.quote.round);
+          if (isBoundary(r)) return { ...r, preds: null };
+          const prefix = r.syncId?.slice(0, r.syncId.lastIndexOf(':') + 1);
+          let expectedOffset = prefix ? Number(r.syncId.slice(prefix.length)) - 1 : null;
+          const hist = [];
+          for (let i = idx - 1; i >= 0 && hist.length < 200; i--) {
+            const previous = rounds[i];
+            if (prefix ? !previous.syncId?.startsWith(prefix) : previous.syncId) continue;
+            if (isBoundary(previous) || (prefix && Number(previous.syncId.slice(prefix.length)) !== expectedOffset)) break;
+            hist.push(previous.n);
+            if (prefix) expectedOffset--;
+          }
+          if (!hist.length) return { ...r, preds: null };
+          hist.reverse();
           const auto = V32.autoChoose(hist);
           return {
             ...r,
@@ -806,14 +1244,52 @@ function createMonitor({
     }
     if (req.method === 'POST') {
       const body = await readJson(req);
+      if (pathname === '/api/sync/rounds' && !embedded) {
+        const { source, offset, items } = body || {};
+        if (typeof source !== 'string' || !SYNC_SOURCE.test(source) || !Number.isSafeInteger(offset) || offset < 0 ||
+            !Array.isArray(items) || !items.length || items.length > 200 || !Number.isSafeInteger(offset + items.length) ||
+            items.some(row => !row || !V32.isPlayer(row.n) || !Number.isSafeInteger(row.t) || row.t < 0 || row.t > 8640000000000000 ||
+              (row.round != null && (typeof row.round !== 'string' || !SYNC_ROUND.test(row.round))) ||
+              (row.quote != null && !syncQuote(row.quote, row.t)))) {
+          return json(400, { ok: false, error: 'Invalid round batch.' });
+        }
+        const rows = items.map((row, i) => ({
+          n: row.n, t: row.t, round: row.round ?? null,
+          ...(row.gap === true ? {
+            gap: true,
+            ...(CAPTURE_GAP_REASONS.has(row.gapReason) ? { gapReason: row.gapReason } : {}),
+            ...((row.gapReason === 'missing-result-strip' || row.gapReason === 'disconnect') && Number.isSafeInteger(row.stripUnavailableMs) &&
+                row.stripUnavailableMs >= 0 && row.stripUnavailableMs <= row.t
+              ? { stripUnavailableMs: row.stripUnavailableMs } : {}),
+          } : {}),
+          ...(row.quote ? { quote: syncQuote(row.quote, row.t) } : {}),
+          ...(row.gap !== true && Number.isInteger(row.stripRecoveryMs) && row.stripRecoveryMs >= 0 && row.stripRecoveryMs <= 2000
+            ? { stripRecoveryMs: row.stripRecoveryMs } : {}),
+          ...(!row.quote && QUOTE_MISSES.has(row.quoteMiss) ? { quoteMiss: row.quoteMiss } : {}),
+          syncId: `${source}:${offset + i}`,
+        })).filter(row => !imported.has(row.syncId));
+        if (rows.length) {
+          store.appendRounds(rows);
+          for (const row of rows) imported.add(row.syncId);
+          rounds.push(...rows);
+          broadcast();
+        }
+        return json(200, { ok: true, next: offset + items.length });
+      }
+      if (dataOnly) return json(403, { ok: false, error: 'This server accepts round sync only.' });
       if (pathname === '/api/start') return json(200, await start(body.url));
       if (pathname === '/api/stop') return json(200, await stop());
       if (pathname === '/api/show') return json(200, await showWindow());
+      if (pathname === '/api/input') { const r = await remoteInput(body); return json(r.ok ? 200 : 400, r); }
       if (pathname === '/api/settings') {
-        const r = V32.checkSettings(body);
+        const r = V32.checkSettings({historyCommissionPct: settings?.historyCommissionPct, ...body});
         if (!r.ok) return json(400, r);
         const wasWaiting = autoClickWaitingForPrediction;
-        settings = {...r.settings, autoClickWaitingForPrediction: wasWaiting && r.settings.autoClickPauseAfterLoss};
+        const receiptHold = !!settings?.autoClickReceiptHold &&
+          !(embedded && !settings.autoClick && r.settings.autoClick);
+        settings = {...r.settings, autoClickReceiptHold: receiptHold,
+          ...(receiptHold && settings.autoClickReceiptHoldReason ? {autoClickReceiptHoldReason: settings.autoClickReceiptHoldReason} : {}),
+          autoClickWaitingForPrediction: wasWaiting && r.settings.autoClickPauseAfterLoss};
         autoClickWaitingForPrediction = settings.autoClickWaitingForPrediction;
         store.saveSettings(settings);
         if (session && session.active) { session.alarm = null; checkLimits(); saveSession(); }
@@ -827,7 +1303,7 @@ function createMonitor({
         const c = V32.checkPractice(body);
         if (!c.ok) return json(400, c);
         if (!tableOdds || !tableOdds.back) return json(400, { ok: false, error: "The table's odds haven't been read yet. Open V-32 Cards and wait until betting opens (the odds show instead of locks)." });
-        practice = V32.newPractice(c.practice, rounds.map(x => x.n), Date.now(), tableOdds.back);
+        practice = V32.newPractice(c.practice, rounds.map(x => x.n), Date.now());
         store.savePractice(practice); broadcast();
         return json(200, { ok: true });
       }
@@ -854,18 +1330,22 @@ function createMonitor({
         return json(200, { ok: true });
       }
       if (pathname === '/api/click') {
+        if (settings?.autoClickReceiptHold) return json(409, { ok: false, error: receiptHoldMessage });
         const pick = chooseClick(body.number, body.amount);
         if (pick.error) return json(400, { ok: false, error: pick.error[0].toUpperCase() + pick.error.slice(1) });
         const num = pick.number, amt = pick.amount;
-        const res = await clickGameNumberAndAmount(num, amt);
-        if (res.ok) rememberConfirmedBet(num, amt);
+        const afterRoundCount = rounds.length;
+        const marketRound = capture.round;
+        const timeLeft = pick.minimumOdds ? betSubmissionWindow(marketRound, pick.minimumOdds, false) : undefined;
+        const res = await clickGameNumberAndAmount(num, amt, 'back', timeLeft, marketRound, pick.minimumOdds);
+        trackBetResult(res, num, amt, afterRoundCount, capture.round === marketRound ? marketRound : null);
         lastAutoClickAction = {
           at: Date.now(),
           round: capture.round || 'manual',
           number: num,
           amount: amt,
           ok: res.ok,
-          error: res.ok ? null : res.error,
+          error: settings?.autoClickReceiptHold ? receiptHoldMessage : res.ok ? null : res.error,
           detail: res,
         };
         broadcast();
@@ -873,6 +1353,7 @@ function createMonitor({
       }
       if (pathname === '/api/autoclick' || pathname === '/api/autoclick/toggle') {
         if (!settings) settings = store.loadSettings() || {};
+        const resumeAfterReview = body.enabled === true && !settings.autoClick && settings.autoClickReceiptHold;
         if (body.enabled !== undefined) settings.autoClick = !!body.enabled;
         if (body.number !== undefined) settings.autoClickNumber = String(body.number);
         if (body.amount !== undefined) settings.autoClickAmount = Number(body.amount) > 0 ? Number(body.amount) : null;
@@ -880,6 +1361,11 @@ function createMonitor({
         if (body.dualBet !== undefined) settings.autoClickDualBet = !!body.dualBet;
         if (!settings.autoClickPauseAfterLoss && autoClickWaitingForPrediction) setAutoClickWaitingForPrediction(false);
         if (settings.autoClick && !(settings.autoClickAmount > 0)) { settings.autoClick = false; return json(400, { ok: false, error: 'Enter the amount to bet (₹) before turning auto-click on.' }); }
+        if (resumeAfterReview) {
+          settings.autoClickReceiptHold = false;
+          delete settings.autoClickReceiptHoldReason;
+          lastAutoClickAction = null;
+        }
         store.saveSettings(settings);
         broadcast();
         if (settings.autoClick) {
@@ -904,13 +1390,30 @@ function createMonitor({
       server.once('error', reject);
       server.listen(port, '127.0.0.1', () => { boundPort = server.address().port; resolve(boundPort); });
     }),
-    close: async () => {
+    close: async ({ preserveObservation = false } = {}) => {
       clearInterval(grabTimer); clearInterval(limitTimer); clearInterval(staleTimer); clearInterval(awakeTimer);
       for (const res of [...clients, ...viewers]) res.end();
-      await stop('');
+      if (!preserveObservation) await stop('');
+      clearTimeout(broadcastTimer);
       await new Promise(r => server.close(r));
     },
     onSnapshot, state, start, stop, isOwnPage,
+    observationState: () => ({
+      capture, lastStrip, pendingGapReason, lastReadableStripAt, briefStripLossAt, stripGapTiming,
+      market, roundQuote, ambiguousQuote, quotedMarketClosedAt, nextMarketRound, openPriceWithoutClock,
+      settledQuoteRound, zeroSince, unchangedStripMarkets: [...unchangedStripMarkets],
+    }),
+    onEmbeddedSnapshot(snap, frame) {
+      if (!embedded?.page() || stopping) return;
+      if (snap.results?.length >= 5) gameFrame = frame;
+      if (snap.disconnected) reconnect(frame);
+      onSnapshot(snap);
+    },
+    onEmbeddedReconnect(frame) {
+      if (embedded?.page() && !stopping && frame) return reconnect(frame);
+    },
+    onEmbeddedNavigation: page => setTimeout(() => autoOpenGame(page), 4000),
+    roundsFrom: (offset, limit) => rounds.slice(offset, offset + limit),
     gamePages: () => (context ? context.pages() : []), // For the end-to-end tests.
     clickNumberAndAmount: (num, amt) => clickGameNumberAndAmount(num, amt),
     triggerAutoClick: checkAndTriggerAutoClick,
@@ -920,12 +1423,12 @@ function createMonitor({
 module.exports = { createMonitor };
 
 if (require.main === module) {
-  const port = Number(process.env.PORT) || 4330;
-  const monitor = createMonitor({ port, headless: process.env.MONITOR_HEADLESS === '1' });
+  const port = Number(process.env.PORT) || 4331;
+  const monitor = createMonitor({ port, headless: process.env.MONITOR_HEADLESS === '1', dataOnly: process.env.MONITOR_DATA_ONLY === '1' });
   monitor.listen().then(p => {
     const link = `http://localhost:${p}`;
     console.log(`V-32 Live Monitor is running at ${link}  (press Ctrl+C to quit)`);
-    if (process.env.MONITOR_NO_OPEN !== '1') {
+    if (process.env.MONITOR_NO_OPEN !== '1' && process.env.MONITOR_DATA_ONLY !== '1') {
       const [cmd, args] = process.platform === 'darwin' ? ['open', [link]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', link]] : ['xdg-open', [link]];
       try { spawn(cmd, args, { stdio: 'ignore', detached: true }).unref(); } catch { }
     }

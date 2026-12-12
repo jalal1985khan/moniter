@@ -1,0 +1,74 @@
+{
+  "name": "v32-monitor-desktop",
+  "productName": "V-32 Monitor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Desktop window for the V-32 Live Monitor dashboard that runs on your server.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist:mac": "electron-builder --mac"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "local.v32monitor.desktop",
+    "productName": "V-32 Monitor",
+    "files": [
+      "main.js",
+      "embedded.js",
+      "game-controls.js",
+      "preload.js",
+      "settings.html",
+      "error.html",
+      "loading.html",
+      "toolbar.html",
+      "sidebar.html",
+      "session.html",
+      "monitor.html",
+      "history.html",
+      "practice.html",
+      "predictions.html",
+      "charts.html",
+      "odds.html",
+      "overview.html",
+      "live.html",
+      "native.js",
+      "native.css",
+      "server.json",
+      "login.html"
+    ],
+    "extraResources": [
+      {
+        "from": "..",
+        "to": "monitor",
+        "filter": [
+          "server.js",
+          "lib/*.js",
+          "public/*"
+        ]
+      }
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "nsis": {
+      "include": "installer.nsh"
+    },
+    "mac": {
+      "category": "public.app-category.utilities",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "identity": null
+    }
+  }
+}

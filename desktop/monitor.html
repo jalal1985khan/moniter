@@ -1,0 +1,151 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Monitor settings</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+:root{color-scheme:dark;--bg:#151c25;--line:#273241;--text:#e7ecf1;--muted:#8b98a7;--field:#0b1016;--accent:#5b9bff;--bad:#ef7b7a;--warn:#f5c04a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--text);font:13px/1.45 -apple-system,system-ui,sans-serif;display:flex;flex-direction:column}
+.scroll{flex:1;overflow-y:auto;padding:18px 22px 6px}
+h1{font-size:17px;margin:0 0 2px}
+.sub{color:var(--muted);margin:0 0 6px}
+fieldset{border:0;border-top:1px solid var(--line);margin:14px 0 0;padding:12px 0 0}
+legend{padding:0 8px 0 0;font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{display:block;font-size:12px;color:var(--muted)}
+label[hidden]{display:none}
+label small{display:block;opacity:.85}
+input,select{width:100%;margin-top:4px;padding:7px 9px;border-radius:6px;border:1px solid var(--line);background:var(--field);color:var(--text);font:inherit}
+input:focus,select:focus{outline:2px solid var(--accent);outline-offset:0;border-color:transparent}
+input:disabled,select:disabled{opacity:.4}
+.check{display:flex;gap:9px;align-items:flex-start;margin:10px 0;color:var(--text);font-size:13px}
+.check input{width:auto;margin:2px 0 0;flex:0 0 auto}
+.check small{display:block;color:var(--muted);font-size:12px}
+.real{font-size:10.5px;font-weight:700;letter-spacing:.05em;color:var(--warn);border:1px solid currentColor;border-radius:4px;padding:1px 5px;margin-left:4px}
+.indent{margin-left:22px}
+footer{border-top:1px solid var(--line);padding:10px 22px 14px}
+.err{color:var(--bad);min-height:18px;margin:0 0 8px}
+.actions{display:flex;justify-content:flex-end;gap:8px}
+button{all:unset;cursor:default;padding:7px 16px;border-radius:7px;background:#273241;color:var(--text);font-weight:600}
+button.primary{background:var(--accent);color:#fff}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+</style></head>
+<body>
+<form id="f" style="display:contents">
+<div class="scroll">
+  <h1>Monitor settings</h1>
+  <p class="sub">Saved on your server. The monitor warns you the moment you reach any limit.</p>
+
+  <fieldset><legend>Your limits</legend>
+    <div class="grid">
+      <label>Budget (₹)<small>Most you're ready to spend</small><input name="budget" type="number" min="1" step="any" required></label>
+      <label>Stop-loss (₹)<small>Stop when down this much</small><input name="lossLimit" type="number" min="1" step="any" required></label>
+      <label>Profit target (₹)<small>0 = no target</small><input name="profitTarget" type="number" min="0" step="any"></label>
+      <label>Time limit (minutes)<small>0 = no limit</small><input name="timeLimitMin" type="number" min="0" step="1"></label>
+    </div>
+    <label class="check"><input name="alarmSound" type="checkbox"><span>Sound an alarm when a limit is reached</span></label>
+  </fieldset>
+
+  <fieldset><legend>Game window</legend>
+    <label>Newest result in the "Last Result" row is on the
+      <select name="newestSide"><option value="auto">Find out automatically</option><option value="right">Right</option><option value="left">Left</option></select></label>
+    <label class="check"><input name="autoReconnect" type="checkbox"><span>Reconnect automatically when the game disconnects for inactivity<small>Clicks only the game's own Reconnect button.</small></span></label>
+    <label class="check"><input name="autoOpenGame" type="checkbox"><span>Open VR 32 Cards (MAC88) automatically from the Virtual Games list</span></label>
+  </fieldset>
+
+  <fieldset><legend>Auto-click</legend>
+    <p id="backendPracticeNote" hidden>Automated real-money orders are unavailable in this backend. Practice runs separately.</p>
+    <label class="check"><input name="autoClick" type="checkbox"><span><b>Auto-click during new sessions</b> <span class="real">REAL BETS</span></span></label>
+    <div class="grid">
+      <label>Target number
+        <select name="autoClickNumber"><option value="auto">History-based (may skip)</option><option value="prediction">Prediction-based (every round)</option><option value="8">Player 8</option><option value="9">Player 9</option><option value="10">Player 10</option><option value="11">Player 11</option></select></label>
+      <label>Stake per bet (₹)<input name="autoClickAmount" type="number" min="1" step="any" placeholder="e.g. 100"></label>
+    </div>
+    <details id="exchangeFee">
+      <summary>Exchange fee (optional)</summary>
+      <label>Does the exchange take a fee when you win?
+        <select name="feeChoice" aria-describedby="commissionStatus">
+          <option value="unknown">I don’t know</option>
+          <option value="none">No fee</option>
+          <option value="known">I know the fee</option>
+        </select></label>
+      <label id="feeRate" hidden>Fee rate (%)<input name="historyCommissionPct" type="number" min="0" max="100" step="any" aria-describedby="commissionStatus"></label>
+      <small id="commissionStatus" role="status"></small>
+    </details>
+    <label class="check"><input name="autoClickPauseAfterLoss" type="checkbox"><span><b>Pause after any losing bet</b><small>Resumes after two prediction hits. If the last bet cannot be verified, check My Bet before re-enabling Auto-click.</small></span></label>
+    <label class="check"><input name="autoClickSmartStreak" type="checkbox"><span><b>Smart 11-streak</b><small>Boosted bet on the 2nd or 3rd 11 in a row, then back to the base amount, watching 10 after 11.</small></span></label>
+    <div class="grid indent" id="streak">
+      <label>Boosted bet on
+        <select name="autoClickSmartStreakTrigger"><option value="2">2nd 11 (after 1st 11)</option><option value="3">3rd 11 (after 2nd 11)</option></select></label>
+      <label>Multiplier (×)<small>10 = 10× the amount</small><input name="autoClickSmartStreakMult" type="number" min="1" step="any" placeholder="10"></label>
+    </div>
+  </fieldset>
+</div>
+<footer>
+  <p class="err" id="err" role="alert"></p>
+  <div class="actions"><button type="button" id="cancel">Cancel</button><button class="primary" type="submit">Save</button></div>
+</footer>
+</form>
+<script>
+const f = document.getElementById('f');
+const NUM = ['budget', 'lossLimit', 'profitTarget', 'timeLimitMin', 'newestSide', 'autoClickNumber', 'autoClickAmount', 'autoClickSmartStreakTrigger', 'autoClickSmartStreakMult'];
+const BOOL = ['alarmSound', 'autoReconnect', 'autoOpenGame', 'autoClick', 'autoClickPauseAfterLoss', 'autoClickSmartStreak'];
+const sync = () => {
+  for (const el of document.querySelectorAll('#streak select,#streak input')) el.disabled = !f.autoClickSmartStreak.checked;
+  const fee = f.historyCommissionPct.value;
+  const historyBased = f.autoClickNumber.value === 'auto';
+  const choice = f.feeChoice.value;
+  const showRate = historyBased && choice === 'known';
+  document.getElementById('exchangeFee').hidden = !historyBased;
+  document.getElementById('feeRate').hidden = !showRate;
+  f.historyCommissionPct.disabled = !showRate;
+  f.historyCommissionPct.required = showRate;
+  document.getElementById('commissionStatus').textContent = !historyBased ? ''
+    : choice === 'unknown' ? 'The app evaluates odds before fees when the fee is unknown.'
+    : showRate && Number(fee) === 100 ? 'A 100% fee takes all profit. History-based Auto-click skips every round.' : '';
+};
+window.desktop.monitorInit().then(s => {
+  s = s || {};
+  f.budget.value = s.budget || ''; f.lossLimit.value = s.lossLimit || '';
+  f.profitTarget.value = s.profitTarget || 0; f.timeLimitMin.value = s.timeLimitMin != null ? s.timeLimitMin : 60;
+  f.newestSide.value = s.newestSide || 'auto';
+  f.alarmSound.checked = s.alarmSound !== false; f.autoReconnect.checked = s.autoReconnect !== false; f.autoOpenGame.checked = s.autoOpenGame !== false;
+  f.autoClick.checked = s.autoClick === true;
+  f.autoClickNumber.value = s.autoClickNumber || 'auto';
+  f.autoClickAmount.value = s.autoClickAmount > 0 ? s.autoClickAmount : '';
+  f.historyCommissionPct.value = s.historyCommissionPct ?? '';
+  f.feeChoice.value = s.historyCommissionPct == null ? 'unknown' : Number(s.historyCommissionPct) === 0 ? 'none' : 'known';
+  f.autoClickPauseAfterLoss.checked = s.autoClickPauseAfterLoss === true;
+  f.autoClickSmartStreak.checked = s.autoClickSmartStreak === true;
+  f.autoClickSmartStreakTrigger.value = String(s.autoClickSmartStreakTrigger || 3);
+  f.autoClickSmartStreakMult.value = s.autoClickSmartStreakMult != null ? s.autoClickSmartStreakMult : 10;
+  sync();
+  if (s.backendAttribution) {
+    document.getElementById('backendPracticeNote').hidden = false;
+  }
+  f.budget.focus();
+}).catch(error => {
+  document.getElementById('err').textContent = error.message;
+  f.querySelector('[type=submit]').disabled = true;
+});
+f.autoClickSmartStreak.onchange = sync;
+f.historyCommissionPct.oninput = sync;
+f.feeChoice.onchange = sync;
+f.autoClickNumber.onchange = sync;
+document.getElementById('cancel').onclick = () => window.close();
+document.addEventListener('keydown', e => { if (e.key === 'Escape') window.close(); });
+f.onsubmit = async e => {
+  e.preventDefault();
+  const data = Object.fromEntries(NUM.map(k => [k, f[k].value]));
+  data.historyCommissionPct = f.feeChoice.value === 'none' ? 0
+    : f.feeChoice.value === 'known' ? f.historyCommissionPct.value : null;
+  for (const k of BOOL) data[k] = f[k].checked;
+  data.autoClickSmartStreakTrigger = Number(data.autoClickSmartStreakTrigger || 3);
+  data.autoClickSmartStreakMult = Number(data.autoClickSmartStreakMult || 10);
+  if (data.autoClick && !(Number(data.autoClickAmount) > 0)) { document.getElementById('err').textContent = 'Enter the auto-click amount (₹), or untick auto-click.'; f.autoClickAmount.focus(); return; }
+  document.getElementById('err').textContent = '';
+  const r = await window.desktop.monitorSave(data);
+  if (!r.ok && r.error) document.getElementById('err').textContent = r.error;
+};
+</script>
+</body></html>
