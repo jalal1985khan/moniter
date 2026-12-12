@@ -157,6 +157,9 @@ function createMockPool({
     const params = typeof sqlOrConfig === 'string' ? (paramsArg || []) : (sqlOrConfig.values || []);
     state.queries.push({ sql, params });
 
+    if (/SELECT round_id,device_id,observed_at,instruction FROM monitor_play_claims/i.test(sql)) {
+      return {rows:[],rowCount:0};
+    }
     if (/INSERT INTO monitor_play_claims/i.test(sql)) {
       const duplicate = state.claimedRound === params[1];
       state.claimedRound = params[1];
@@ -1570,4 +1573,37 @@ test('expired backend claim records the observation age once without opening a s
   assert.equal(action.skipped,true);
   assert.match(action.error,/Observation age .*validity 3000 ms/);
   assert.equal(monitor.state().autoClick.receiptHold,false);
+});
+
+test('desktop submits each approved position once and journals one combined receipt',async t=>{
+  const dir=tmpDir(), round='COMBO01';
+  const game=makeFakeGameFrame({round});
+  const settings={autoClick:true,autoClickNumber:'auto',autoClickAmount:100,budget:500,lossLimit:100};
+  const session={active:true,settings,remoteId:'demo',startedAt:1,startBalance:1000,balance:1000};
+  for(const [name,value] of Object.entries({settings,session}))
+    fs.writeFileSync(path.join(dir,name+'.json'),JSON.stringify(value));
+  const odds={back:RECORDED_BACK,lay:RECORDED_LAY};
+  const basket=require('../backend/positions').planPositions(11,{back:true,lay:'others'},odds,100);
+  let claims=0;
+  const events=[];
+  const monitor=createMonitor({dataDir:dir,embedded:{page:()=>game.page,close(){}},
+    backendExecution:async e=>{events.push(e);return {ok:true};},
+    backendPlay:async ({observedAt,sessionId,round,positionProtocol})=>{
+      assert.equal(positionProtocol,1);
+      claims++;
+      return {claimed:true,shouldBet:true,mode:'positions',basket,round,sessionId,observedAt,
+        cutoff:5,expiresAt:observedAt+3000};
+    }});
+  t.after(async()=>{await monitor.close();fs.rmSync(dir,{recursive:true,force:true});});
+  monitor.onSnapshot({round,results:[8,9,10,11,10],timer:20,balance:1000,odds});
+  const request={round,sessionId:'demo',observedAt:Date.now()};
+  await monitor.playObservation(request);
+  await monitor.playObservation(request);
+  assert.equal(claims,1);
+  assert.equal(events[0].status,'verified',JSON.stringify(monitor.state().autoClick.lastAction));
+  assert.deepEqual(events[0].legs,Array(4).fill('verified'));
+  const saved=JSON.parse(fs.readFileSync(path.join(dir,'bet-tracking.json')));
+  assert.equal(saved.pending.length,1);
+  assert.deepEqual(saved.pending[0].matched,basket.legs);
+  assert.equal(saved.submitting,false);
 });

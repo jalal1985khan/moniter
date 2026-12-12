@@ -39,6 +39,10 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     const items = results.map((n, i) => ({ t: Date.now() - 10000 + i, n }));
     await request('rounds', { deviceId, offset: 0, items });
     assert.equal((await request('rounds')).total, 5);
+    const research = await request('history/research?deviceId='+deviceId);
+    assert.equal(research.paperOnly,true);
+    assert.equal(research.report.rounds,5);
+    assert.equal(Object.keys(research.report.evaluation.agents).length,9);
     const analytics = await request('history/analytics?deviceId=' + deviceId);
     await request('session/start', { id: sessionId, startBalance: 1000 });
     await request('browser/capture', { action: 'start', deviceId, captureId, url: 'https://example.invalid/demo' });
@@ -69,6 +73,32 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     const concurrent = await Promise.all([claim(), claim()]);
     assert.equal(concurrent.filter(d => d.claimed && d.shouldBet).length, 1);
     assert.match(concurrent.find(d => !d.shouldBet).reason, /claimed/);
+    const event={round,observedAt,sessionId,deviceId,receivedAt:observedAt+50,submittedAt:observedAt+100,
+      finishedAt:observedAt+200,status:'verified'};
+    await assert.rejects(request('auto-click/execution',{...event,deviceId:randomUUID()}),/conflicting/);
+    for(let i=0;i<2;i++) assert.ok((await request('auto-click/execution',event)).ok);
+    await assert.rejects(request('auto-click/execution',{...event,status:'expired'}),/conflicting/);
+    const lifecycle=async()=> (await request('auto-click/lifecycle?deviceId='+deviceId)).claims[0];
+    const log=await lifecycle();
+    assert.equal(log.status,'pending-result');
+    assert.equal(log.execution.decisionToSubmitMs,50);
+    await pool.query('INSERT INTO monitor_rounds(account_id,device_id,sequence,payload) VALUES ($1,$2,99,$3)',
+      [accountId,deviceId,{n:bet.number,t:observedAt+1,quote:{round}}]);
+    assert.equal((await lifecycle()).status,'won');
+    const visual={round,at:observedAt+2,players:[8,10,11,12].map((rank,i)=>({rank,total:8+i+rank}))};
+    const closed=await request('browser/observation',{deviceId,captureId,observedAt:observedAt+2,
+      attributeRounds:true,snapshot:{...snapshot,timer:0,marketClosed:true,visual}});
+    assert.ok(closed.accepted);
+    await assert.rejects(request('browser/verification',{deviceId,captureId:randomUUID(),proof:visual}),/closed market/);
+    const fresh={...visual,at:Date.now()};
+    const checked=await request('browser/verification',{deviceId,captureId,proof:fresh});
+    assert.equal(checked.verified.winner,11);
+    const proof=(await request('browser/verification?deviceId='+deviceId)).results[0];
+    assert.equal(proof.winner,11);
+    assert.equal(proof.status,bet.number===11?'verified':'mismatch');
+    assert.equal((await lifecycle()).status,bet.number===11?'won':'review');
+    await request('auto-click/review',{id:randomUUID(),backendHold:null,outcome:'won',claim:{round,observedAt}});
+    assert.equal((await lifecycle()).review.outcome,'won');
     const report = await request('auto-click/diagnostics');
     assert.deepEqual(report.events.map(e => e.outcome).sort(), ['claimed','preview','review','review','skip']);
     assert.equal(report.blockedRequests.length,1);
@@ -82,10 +112,35 @@ test('saved preferences, rounds, analytics, browser observation and session stop
       [randomUUID(),createHash('sha256').update(other).digest('hex')]);
     const isolated = await fetch(url,{headers:{Authorization:'Bearer '+other}});
     assert.deepEqual((await isolated.json()).events,[]);
+    await request('session/end',{id:sessionId});
+    const multiId=randomUUID();
+    const multi=await request('session/start-positions',{id:multiId,startBalance:1000,
+      positions:{back:true,lay:'others'},positionProtocol:1});
+    assert.equal(multi.session.limits.positions.lay,'others');
+    const stamp=Date.now()+1;
+    const market={...snapshot,round:'MULTI1',odds:{...snapshot.odds,lay:{8:12.5,9:6,10:3.5,11:2.2}}};
+    await request('browser/observation',{deviceId,captureId,observedAt:stamp,snapshot:market,attributeRounds:true});
+    const payload={deviceId,sessionId:multiId,observedAt:stamp,round:market.round,execute:true};
+    assert.equal((await request('auto-click/decision',payload)).shouldBet,false);
+    payload.positionProtocol=1;
+    const basketDecision=await request('auto-click/decision',payload);
+    assert.ok(basketDecision.claimed,basketDecision.reason);
+    assert.equal(basketDecision.basket.legs.length,4);
+    assert.equal((await request('auto-click/decision',payload)).shouldBet,false);
+    const multiEvent={...event,round:market.round,sessionId:multiId,observedAt:stamp,
+      receivedAt:stamp+10,submittedAt:stamp+20,finishedAt:stamp+50};
+    await assert.rejects(request('auto-click/execution',multiEvent),/conflicting/);
+    await request('auto-click/execution',{...multiEvent,legs:Array(4).fill('verified')});
+    assert.equal((await lifecycle()).execution.legs.length,4);
+    await pool.query('INSERT INTO monitor_rounds(account_id,device_id,sequence,payload) VALUES ($1,$2,101,$3)',
+      [accountId,deviceId,{n:basketDecision.basket.target,t:stamp+1,quote:{round:market.round}}]);
+    const settled=await request('auto-click/decision',{...payload,receipt:{marketRound:market.round,observedAt:stamp}});
+    assert.equal(settled.settledRound,market.round);
+    assert.equal((await lifecycle()).status,'won');
     await pool.query('UPDATE monitor_import_documents SET payload=payload WHERE account_id=$1',[accountId]);
     assert.equal((await decision()).reviewReceipt,true);
     await assert.rejects(request('auto-click/review',review),/changed/);
-    const stopped = await request('session/balance', { id: sessionId, sequence: observedAt + 1, balance: 900 });
+    const stopped = await request('session/balance', { id: multiId, sequence: stamp + 1, balance: 900 });
     assert.equal(stopped.session.end_reason, 'loss');
     assert.equal((await decision()).shouldBet, false);
     assert.equal((await request('session')).session, null);

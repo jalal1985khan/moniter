@@ -74,6 +74,7 @@
     const a = s.action;
     if (a?.round === s.round && a.at) {
       if (a.note) return ['Reviewed',a.note,'good'];
+      if (a.ok && a.combination) return ['Confirmed',a.combination+' · Waiting for result.','good'];
       if (a.ok && a.number) return ['Confirmed', (a.side === 'lay' ? 'Lay' : 'Back') + ' P' + a.number + ' · ₹' + a.amount + ' · Waiting for result.','good'];
       if (a.stop) return ['Stopped',a.error || 'Session limit reached.','warn'];
       if (a.error) {

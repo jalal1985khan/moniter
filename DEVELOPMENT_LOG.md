@@ -1,5 +1,43 @@
 # V-32 development log
 
+## 2026-12-13 IST — Duplicate-round backtest consistency and missing-odds accounting
+
+**Status** Local working changes only. No live execution, desktop UI, schema migration or deployment. Experimental strategies remain paper-only; nothing in the live decision path reads the offline report.
+
+### Findings
+
+The walk-forward evaluation in backend/simulation/backtest.js handled repeated round IDs differently from the paper agents in backend/intelligence/history-report.js. Paper excluded every occurrence of a duplicate quote ID while evaluation kept the first occurrence. Every repeat poll also nulled the previous-winner chain, silently dropping the next distinct round from scoring. Conflicting observations of one round were still scored and trained on the first occurrence. Streams without historical odds (the existing exports carry round IDs but no quotes) produced null ROI with no explanation of why rounds were unpriced.
+
+### Fix
+
+- backtest.js now pre-scans round IDs (`row.round || quote.round`). Agreeing repeat polls are one physical round: all observations are excluded from scoring, the round trains once before the split, and the previous-winner chain stays intact, including stale polls arriving after newer rounds. Conflicting observations are excluded from scoring and training and break the prediction chain, matching the disputed-market handling in lib/game.js reviewQuotedRounds.
+- Rows after warmup now reconcile exactly: every row is sampled or excluded once, with exclusion counts `duplicateRound`, `disputedRound`, `gap`, `noPrior`, `tiedTime` in `evaluation.summary.exclusions`.
+- Unpriced sampled rows are tallied in `evaluation.summary.priceMiss` by reason: `missingQuote`, `roundMismatch`, `quoteTiming`, `missingPrice`. Accuracy and calibration still count unpriced rows; ROI still requires prices.
+
+### Changed files
+
+backend/simulation/backtest.js (modified, additive result shape). tests/backtest-duplicates.test.js (new, synthetic fixtures only). No other file touched; existing uncommitted changes in both repositories are preserved.
+
+### Verification
+
+~~~sh
+node --test --test-concurrency=1 tests/*.test.js tests/postgres-demo.js
+git diff --check
+git -C backend diff --check
+~~~
+
+Full serial suite: 159 tests passed, zero failures, skips or cancellations (153 prior plus 6 new). New tests cover an agreeing repeat poll, a stale repeat poll, conflicting observations, an unquoted stream, price-miss reasons and paper/evaluation agreement on duplicate exclusions. The documented CLI example still reports one eligible round and P11 net +0.95. Socket-binding tests require an unsandboxed shell.
+
+### Limitations
+
+`summary.exclusions` counts rows from warmup onward; warmup rows are training by design. `priceMiss` is a stream total, not per walk/holdout period. Holdout ROI remains unavailable for quote-less streams by construction. The legacy lib/game.js reviewQuotedRounds was left untouched because its output feeds quote-bound paper decisions; it still pushes an unquoted duplicate winner into its pattern history twice, which is cosmetic for paper picks but worth a future isolated fixture test.
+
+### Next work
+
+1. Re-run the serial suite from the monitor root after any further change.
+2. When a source-aware loader is tested, reuse `summary.exclusions` and `priceMiss` as the per-source reconciliation contract.
+3. Consider a fixture test for the reviewQuotedRounds unquoted-duplicate history double-push before touching that path.
+
 ## 2026-12-13 IST — Decision diagnostics and first paper baselines
 
 **Status** Local working changes only. Starting revisions are monitor 6ee3280 and backend 03abc55. No migration, deployment, desktop restart or live wager. No new dependencies. Existing desktop controls and betting rules are unchanged.
@@ -58,3 +96,44 @@ The offline report now records one exclusion reason per excluded paper row. Add 
 Updated tests include tests/edge-betting.test.js, tests/activity.test.js, tests/diagnostics.test.js and tests/history-report.test.js. Rerun with the full suite command above. The next research milestone is walk-forward validation. For operational diagnostics, correlate the desktop final status with the server claim using round ID and time, keeping uncertain receipts separate. Do not replay a claim to debug a cancellation.
 
 Verification and release status. The full suite passed 144 tests, including the isolated PostgreSQL cluster and browser demo. The focused rerun passed 27 tests including the final UI and expiry cases. Both staged diffs passed whitespace checks. Backend main 6c2fcc9 was pushed. Desktop 1.0.5 was locally ad hoc signed, verified, installed and restarted on Apple Silicon. The previous build is in desktop/dist/review-1.0.5/previous-1.0.4.app. Ubuntu deployment remains pending. No schema migration is required.
+
+## 2026-12-13 IST — Intelligence, simulation and validation
+
+Local work in backend/intelligence, simulation and strategies adds a seedable 32-card deal with tie redraws, exact odds cross-check, Wilson intervals, transition counts, null simulation and gap-aware permutation tests. Frequency and transition flags use 0.025 each, with the largest cell deviation tested jointly. These are exploratory screens. They do not prove independence. Authenticated GET /v1/history/research?deviceId=<uuid> runs the history report on the latest 1000 device rows in a bounded background worker. A missing commission defaults to zero and is shown in the report. No live strategy consumes the report.
+
+The nine paper agents score identical prediction rows. All four players require pre-result prices for shared commission-adjusted ROI. A separate bankroll stops on ruin. Walk-forward scoring starts after 20 rows, with four time folds and a frozen final 20% holdout. Previous winner uses only an observable prior outcome. Rows without prices can count for accuracy only. The original three-agent paper report remains available with its original eligibility rules. No profitability claims. Tests in research.test.js, history-report.test.js and postgres-demo.js passed eight checks on synthetic inputs. Next verify lifecycle and visual evidence with isolated fixtures. No deployment.
+
+## 2026-12-13 IST — Round lifecycle and session recovery
+
+The monitor's lib/execution-journal.js timestamps approval receipt, submission and completion. server.js and desktop/main.js report classification to authenticated POST /v1/auto-click/execution. Only an exact account, session, device, round and observation claim can accept a report. Replays must match. A restarted desktop drains up to 100 queued diagnostic records without replaying wagers. A failed request retries on later observations. The existing submission journal, consent and native review remain in force. A missing report is unknown.
+
+GET /v1/auto-click/lifecycle?deviceId=<uuid> combines device-scoped recent decision polls, skip-analysis.js and 100 durable PostgreSQL claims. The execution durations use desktop timestamps. Server decidedAt uses server time. A verified receipt requires a unique matching quote before reconciliation.js attributes a win or loss. Review outcomes are user reports. Legacy reviews without exact identity remain unlinked. No schema migration. Keep the backend checkout nested beneath the matching monitor checkout. Both repositories need their new files. The research endpoint is read only.
+
+Verified tests/execution-journal.test.js, tests/receipt-review.test.js and tests/postgres-demo.js against temporary journals and a private PostgreSQL cluster. They exercise interrupted submission, a resumed active session, retry, idempotence, collisions, receipt holds, review, settlement and latency. Next inspect visual evidence when a claim enters review. No production changes.
+
+## 2026-12-13 IST — Independent visual verification
+
+Desktop main samples a closed market through Electron capturePage. lib/visual-sampler.js checks the live round before and after reading pixels, discards stale captures and requires two agreeing frames. lib/visual.js finds four aligned white cards, reads rank glyphs and adjacent yellow score digits, and sends only numbers and round identity. The local text-density samples in lib/glyphs.js are reproducible with node scripts/glyphs.js using the existing test browser. No photographs, third-party card assets, external OCR, or model libraries are used.
+
+The backend validates the capture ID, closed market, age, rank and score arithmetic. GET /v1/browser/verification?deviceId=<uuid> lists up to 100 observations including verified, mismatch, missing-result after 150 seconds, and unresolved ties. Conflicts cause receipt review. A visual win cannot settle a missing browser result. tests/visual.test.js covers pixel rendering, all eight ranks, totals, tie, mismatch, missing result and canceled captures. tests/postgres-demo.js checks capture identity, database retention and lifecycle integration.
+
+Scope is the vertical four-player layout with first-card totals. Tie redraws, hidden panels, other fonts, occlusion and video artifacts may leave results unverified. Synthetic Chrome canvas frames were tested. Production video accuracy has not been measured. Before any release, compare closed-market captures against labeled recordings and investigate disagreements without clearing any wager hold. The Mac ARM64 1.0.6 build was ad hoc signed and verified in desktop/dist/research-1.0.6. Packaged modules loaded successfully. No installation or server deployment.
+
+## 2026-12-13 IST — Validation audit
+
+Two local historical streams were evaluated separately with all nine paper agents and the frozen split. Both had eligible unseen outcomes but no complete common holdout prices. Accuracy and calibration are measurable. Holdout ROI is unavailable. A synthetic reversal test confirms that a training advantage can disappear in the holdout. Tests deliberately cover both priced and unpriced cases. No paper predictions feed the live decision path. Retain the current model definitions before testing them prospectively. Re-run the serial suite from the root after any changes.
+
+Final serial verification on 2026-12-13 passed 153 tests with zero failures, skips or cancellations. Node syntax checks and both repository diff checks passed. Local working copies only.
+
+## 2026-12-13 IST — Session-scoped Back and Lay combinations
+
+The user requested production implementation with the count and side selected from history. New History-based sessions can explicitly opt in through the desktop 1.0.7 start confirmation. Cancel aborts session start. Single-position sessions retain existing behavior. The separate POST /v1/session/start-positions route requires positionProtocol 1 and positions set to history or an explicit {back,lay} plan. The latter accepts an array of other player numbers or "others". Older servers cannot silently accept a combination request as single-position play.
+
+The backend applies normal session, timing, market and strategy gates first. backend/positions.js requires 100 unique attributed non-gap rounds for the adaptive plan, uses three-standard-error Wilson bounds with the configured fee, and can skip. The most frequent player is the candidate Back, and up to three others are considered for Lay. These defaults are implementation assumptions, not evidence of a reliable return. The auto-click amount caps total planned exposure. Each leg gets the same whole-rupee stake rounded down. Reserve the sum of stakes for Back and the greater of stake or liability per Lay, with no credit for offsets. Model commission on positive net market earnings. No progression or changes to the five-second cutoff.
+
+lib/position-executor.js validates all legs and requires each new structured receipt to match player, side, odds and amount. Weak evidence, timeouts and partial execution stop the remaining legs. Any unresolved exposure prompts review. PostgreSQL stores one basket per claim, individual statuses, and aggregate settlement in existing JSONB columns. The desktop never replays a claim to obtain a missing report. backend/diagnostics/combination.js serializes combination reservations and checks earlier unresolved exposure. The research report compares 15 subsets for each of four targets using a 100-unit cap on common historical rows with pre-result odds. Earlier records may lack Lay prices. There is no verified live return.
+
+Verification covers tests/positions.test.js, tests/edge-betting.test.js and tests/postgres-demo.js. Use the serial suite command above. For deployment update both the root and nested backend together, migrate the existing schema if needed, restart v32-backend, check readiness, then use the matching Mac client. Never deploy .import files, database credentials or browser profiles. The configured SSH server timed out twice. The public readiness endpoint alone cannot verify the release. The Mac build is under desktop/dist/positions-1.0.7. No live wager was used for verification.
+
+### Release verification for combinations
+Updated lib/clicker.js to preserve the observed cutoff reason when the capture poll wins the race. Refreshed and verified the ad hoc signature of the 1.0.7 Mac build. Serial suite reported 162/164 with the unrelated untracked overlay animation test and its parent failing. All six overlay checks passed in isolation. Browser cutoff test passed in the serial run. No production deployment or live receipt verification. Next step is to deploy both main branches on the confirmed host and verify readiness before installing the matching desktop.

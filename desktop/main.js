@@ -9,6 +9,7 @@ const { createHash, randomUUID } = require('crypto');
 const { createEmbedded } = require('./embedded');
 const runtime = app.isPackaged ? path.join(process.resourcesPath, 'monitor') : path.join(__dirname, '..');
 const { createMonitor } = require(path.join(runtime, 'server.js'));
+const sampleVisual=require(path.join(runtime,'lib','visual-sampler.js')).sampler();
 const apiKey = randomUUID();
 const authorization = { Authorization: `Bearer ${apiKey}` };
 let localMonitor, localPort, localStartup, game;
@@ -155,6 +156,7 @@ async function listenLocal() {
   localMonitor = createMonitor({
     port: 0, dataDir: path.join(dir, 'monitor-data'), apiKey,
     // Never fall back to the standalone dashboard's betting logic, even offline.
+    backendExecution: event => backendRequest('/v1/auto-click/execution',event),
     backendReview: review => backendRequest('/v1/auto-click/review', review),
     backendPlay: async request => {
       decisionStarted = Date.now();
@@ -350,7 +352,7 @@ function activitySnapshot(st) {
     reviewRound: ac.review?.receipt?.marketRound, waiting: ac.waitingForPrediction, round: capture.round, capture: capture.status,
     lastAcceptedAt, observationIssue, sessionIssue, decisionStarted, phase: ac.phase,
     action: action && { at: action.at, round: action.round, ok: action.ok,
-      note: action.note, error: action.error?.slice(0, 350), stop: action.stopReason, number: action.number,
+      note: action.note, combination:action.combination, error: action.error?.slice(0, 350), stop: action.stopReason, number: action.number,
       amount: action.amount, side: action.side, attempted: !!action.detail?.attempted, skipped: action.skipped || action.detail?.skipped,
       failed: action.failed || (!!action.detail && !action.ok && !action.detail.skipped) },
   };
@@ -667,7 +669,11 @@ async function sideAct(name, data = {}) {
         const review = current?.autoClick?.review;
         if (!review || review.id !== data.id) return { ok: false };
         const receipt = review.receipt;
-        const description = receipt
+        const description = receipt?.basket
+          ? 'Round '+receipt.marketRound+' · Check every position and the combined net result. Confirmed '+
+            receipt.matched.length+'/'+receipt.basket.legs.length+' · '+
+            receipt.basket.legs.map(l=>l.side+' P'+l.number+' ₹'+l.amount).join(', ')
+          : receipt
           ? [receipt.marketRound && 'Round ' + receipt.marketRound,
              receipt.number && (receipt.side === 'lay' ? 'Lay' : 'Back') + ' P' + receipt.number,
              receipt.amount && '₹' + receipt.amount,
@@ -766,6 +772,19 @@ async function reportBrowserObservation(snapshot, frame) {
   const observedAt = Date.now();
   const captureId = backendCaptureId;
   if (backendAttribution && !captureId) return;
+  if (backendAttribution && game?.active) {
+    const wc=game.view.webContents;
+    const check=async()=>{
+      if(backendCaptureId!==captureId || wc.isDestroyed()) return false;
+      const live=await frame.evaluate(()=>window.__v32ReadMarket?.());
+      return live?.round===snapshot.round && (!live.open || live.timer===0);
+    };
+    sampleVisual(snapshot,captureId,()=>wc.capturePage(),check,proof=>{
+      if(backendCaptureId===captureId) return backendRequest('/v1/browser/verification',{
+        deviceId:captureDeviceId(), captureId, proof,
+      });
+    })?.catch(()=>console.warn('Visual verification unavailable.'));
+  }
   if (!backendSessions || !syncState || observationInFlight || observedAt < nextObservationAt) return;
   observationInFlight = true;
   nextObservationAt = observedAt + 1000;
@@ -917,8 +936,24 @@ ipcMain.handle('session:submit', async (_e, d) => {
   try {
     if (backendSessions) {
       const limits = await backendSessionLimits(d);
-      pendingRemoteStart ||= { id: randomUUID(), startBalance: startBal };
-      const { session } = await backendRequest('/v1/session/start', pendingRemoteStart);
+      if(!pendingRemoteStart) {
+        const {settings}=await backendRequest('/v1/settings');
+        let useHistory=false;
+        if(settings.autoClick && settings.autoClickNumber==='auto' && !settings.autoClickSmartStreak) {
+          const {response}=await dialog.showMessageBox(sessionWin||win,{
+            type:'warning',message:'Choose how to start this history session',
+            detail:'Combinations can submit up to four real positions. The current ₹'+settings.autoClickAmount+
+              ' amount caps total planned exposure per round. Partial fills can lose money. Historical returns are unverified.',
+            buttons:['Cancel','Single position','Back and Lay combinations'],defaultId:0,cancelId:0,
+          });
+          if(response===0) return {ok:false,error:'Session start cancelled.'};
+          useHistory=response===2;
+        }
+        pendingRemoteStart={id:randomUUID(),startBalance:startBal,
+          ...(useHistory?{positionProtocol:1,positions:'history'}:{})};
+      }
+      const { session } = await backendRequest(pendingRemoteStart.positions?
+        '/v1/session/start-positions':'/v1/session/start',pendingRemoteStart);
       pendingRemoteStart = null;
       setRemoteSession(session);
       if (localMonitor?.state()?.session?.active) {
