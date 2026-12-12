@@ -1,0 +1,348 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Live view</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<link rel="stylesheet" href="native.css">
+<script src="native.js"></script>
+<style>
+html,body{height:100%;overflow:hidden}
+body{display:flex;flex-direction:column;padding:10px 14px;box-sizing:border-box}
+.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.top h2{margin:0;font-size:13.5px;font-weight:600}
+.top label{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted);white-space:nowrap}
+.top input{width:auto;margin:0}
+.top .ctl{display:flex;gap:12px;align-items:center}
+.top .gbtn{background:#1b2430;border:1px solid var(--line);color:var(--text);border-radius:6px;padding:3px 9px;font-size:12px;cursor:pointer}
+.top .gbtn:hover{border-color:var(--accent)}
+.top .gbtn[hidden]{display:none}
+.preview.control{cursor:pointer;outline:none}
+.preview.control:focus-visible{box-shadow:0 0 0 2px var(--accent)}
+.ctl-hint{position:absolute;left:10px;bottom:10px;background:rgba(10,14,20,.82);color:#cfd8e3;font-size:11.5px;padding:4px 8px;border-radius:6px;pointer-events:none}
+.ctl-hint.err{color:#ffb4a8}
+.wrap-live{position:relative;flex:1;min-height:0;container-type:inline-size}
+.preview{position:absolute;inset:0;background:#000;border-radius:8px;display:grid;place-items:center;overflow:hidden}
+.preview img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
+#previewImage[hidden], #previewMessage[hidden], .recent-results[hidden]{display:none}
+.recent-results{display:flex;align-items:center;gap:6px;font-size:12px;margin:0 0 8px;min-width:0;overflow:hidden;white-space:nowrap;color:var(--muted)}
+.recent-results b{border:1px solid var(--line);background:#18232e;border-radius:5px;padding:2px 5px;color:var(--text)}
+.preview .empty{color:#8a96a3;font-size:13px;text-align:center;padding:20px}
+
+/* flip-clock timer */
+.ov-timer{position:absolute;bottom:10px;left:10px;background:rgba(10,14,20,.85);color:#5fc28f;border:1px solid rgba(255,255,255,.15);border-radius:10px;padding:6px 10px;font-weight:800;font-variant-numeric:tabular-nums;backdrop-filter:blur(4px);display:flex;align-items:center;gap:8px;z-index:2;box-shadow:0 4px 12px rgba(0,0,0,.5);pointer-events:none}
+.ov-timer[hidden]{display:none}
+.ov-timer .lbl{display:flex;flex-direction:column;align-items:center;font-size:10px;letter-spacing:.06em;color:#9aa7b4;line-height:1.3}
+.ov-timer .lbl b{font-size:18px}
+.ov-timer .digits{display:flex;gap:4px}
+.ov-timer .digits i{font-style:normal;position:relative;display:block;width:34px;height:46px;line-height:46px;text-align:center;font-size:36px;border-radius:6px;background:#1d3446;color:#fff}
+.ov-timer .digits i::after{content:"";position:absolute;left:0;right:0;top:50%;height:1px;background:rgba(0,0,0,.55)}
+.ov-timer.low .digits i{background:#7a5a12}
+.ov-timer.low{border-color:rgba(245,192,74,.6);animation:ovPulse 1s ease-in-out infinite}
+.ov-timer.zero .digits i{background:#6b2524}
+.ov-timer.zero{border-color:rgba(239,123,122,.6)}
+@keyframes ovPulse{50%{box-shadow:0 0 0 4px rgba(245,192,74,.35)}}
+
+/* win % overlay */
+.ov{position:absolute;top:8px;right:8px;background:rgba(10,14,20,.82);color:#eef2f6;border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:6px 8px;font-size:11px;font-variant-numeric:tabular-nums;backdrop-filter:blur(4px);pointer-events:none;z-index:3;max-width:calc(100% - 16px)}
+.ov[hidden]{display:none}
+.bet-receipt{position:absolute;z-index:3;left:10px;top:10px;padding:7px 10px;border:1px solid #5fc28f;border-radius:8px;background:rgba(10,14,20,.92);color:#a2efbe;font-size:12px;font-weight:600;pointer-events:none}
+.ov-btns{float:right;display:inline-flex;gap:4px;margin-left:10px;pointer-events:auto}
+.ov-btns button{all:unset;cursor:pointer;width:18px;height:18px;line-height:18px;text-align:center;border-radius:4px;background:rgba(255,255,255,.12);color:#e7ecf1;font-size:12px;padding:0;border:0}
+.ov-btns button:hover{background:rgba(255,255,255,.25)}
+.ov.min{padding:5px 8px}
+.ov-mini{display:flex;align-items:center;gap:4px;flex-wrap:wrap;white-space:nowrap}
+.ov.max{font-size:14px;padding:10px 12px;width:min(560px,70%)}
+.ov.max h4{font-size:13px}.ov.max th{font-size:12px}.ov.max .pick .k{font-size:11.5px;min-width:160px}
+.ov h4{margin:0 0 6px;font-size:11px;font-weight:600;color:#a9b6c3;letter-spacing:.02em}
+.ov table{width:100%;border-collapse:collapse}
+.ov th,.ov td{padding:1px 5px;border:0;text-align:right;position:static;background:none;letter-spacing:0;text-transform:none}
+.ov th{color:#8d9aa7;font-weight:500;font-size:10.5px}
+.ov td:first-child,.ov th:first-child{text-align:left}
+.ov tbody tr:hover td{background:none}
+.ov .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:-1px}
+.ov .up{color:#5fc28f}.ov .down{color:#ef7b7a}.ov .flat{color:#a9b6c3}
+.ov tr.likely td{background:rgba(237,161,0,.22)}
+.ov tr.likely td:first-child{box-shadow:inset 3px 0 0 #eda100}
+.ov .star{color:#f5c04a;font-weight:700;font-size:10px}
+.ov .lastw{color:#a9b6c3;font-size:9.5px;border:1px solid rgba(255,255,255,.25);border-radius:4px;padding:0 3px}
+.ov .pick{margin-top:6px;padding:5px 7px;border-radius:5px;background:rgba(237,161,0,.16);display:grid;gap:2px;color:#e7ecf1}
+.ov .pick .k{display:inline-block;min-width:168px;color:#c9a75a;font-size:10px;text-transform:uppercase;letter-spacing:.03em}
+.ov .pick b{color:#fff}
+.ov .auto{margin-top:3px;padding-top:4px;border-top:1px dashed rgba(255,255,255,.2)}
+.ov .foot{margin-top:6px;color:#a9b6c3;font-size:10.5px}
+
+/* card reveal */
+.ov-reveal{display:flex;align-items:center;gap:10px;margin-bottom:8px;padding:6px 8px;border-radius:8px;background:rgba(15,20,27,.85);color:#eef2f6;border:1px solid rgba(255,255,255,.12);perspective:600px}
+.ov-reveal .muted{color:#9aa7b4}
+.ov-card{width:42px;height:58px;flex-shrink:0;position:relative;transform-style:preserve-3d;transform:rotateY(0deg);transition:transform .65s cubic-bezier(.22,1,.36,1)}
+.ov-card.flipped{transform:rotateY(180deg)}
+.ov-card-face{position:absolute;inset:0;border-radius:6px;-webkit-backface-visibility:hidden;backface-visibility:hidden;display:flex;align-items:center;justify-content:center;font-weight:800;border:1px solid rgba(255,255,255,.22);box-shadow:0 4px 12px rgba(0,0,0,.4)}
+.ov-card-back{background:linear-gradient(135deg,#1d2b3a,#0f1722);color:#8fa3b8;font-size:11px;letter-spacing:.5px}
+.ov-card-front{transform:rotateY(180deg);color:#fff;font-size:16px}
+.ov-reveal-info{font-size:12px;line-height:1.3}
+
+/* win banner */
+.win-banner{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:20;background:rgba(15,23,42,.88);border:2px solid #22c55e;color:#fff;padding:12px 22px;border-radius:14px;font-size:20px;font-weight:800;box-shadow:0 10px 30px rgba(0,0,0,.5);pointer-events:none;animation:winPop .35s ease-out}
+.confetti-piece{position:absolute;top:-10px;width:8px;height:14px;border-radius:2px;z-index:19;pointer-events:none;animation:confettiFall 2.2s linear forwards}
+@keyframes winPop{0%{transform:translate(-50%,-50%) scale(.6);opacity:0}100%{transform:translate(-50%,-50%) scale(1);opacity:1}}
+@keyframes confettiFall{0%{transform:translateY(0) rotate(0deg);opacity:1}100%{transform:translateY(360px) rotate(540deg);opacity:0}}
+@media (prefers-reduced-motion:reduce){.ov-timer.low{animation:none}.ov-card{transition:none}.confetti-piece{display:none}}
+@container (max-width:560px){.ov{position:static;margin-top:8px}}
+</style>
+</head>
+<body>
+<div class="top"><h2>Live view</h2><div class="ctl">
+  <button class="gbtn" id="gBack" hidden title="Go back a page in the game window">‹ Back</button>
+  <button class="gbtn" id="gReload" hidden title="Reload the game window">Reload</button>
+  <label hidden style="display:none"><input type="checkbox" id="ctlToggle"> Control the game</label>
+  <button class="gbtn" id="openGame" hidden>Open game</button>
+  <label><input type="checkbox" id="ovToggle" checked> Win % overlay</label></div></div>
+<div class="recent-results" id="recentResults" hidden></div>
+<div class="wrap-live">
+  <div class="preview" id="preview"><img id="previewImage" alt="Live game preview" hidden><div class="empty" id="previewMessage">Starting monitor…</div></div>
+  <div class="ov-timer" id="timer" hidden><span class="lbl"><b id="tIcon">⏳</b><span id="tLbl">BETS CLOSE</span></span><span class="digits" id="tDigits"></span></div>
+  <div class="bet-receipt" id="betReceipt" role="status" hidden></div>
+  <div class="ov" id="ov" hidden><div id="reveal"></div><div id="body"></div></div>
+</div>
+<script>
+const { esc, money, pct, PLAYERS, COLOR } = N;
+const $ = id => document.getElementById(id);
+const OV_N = 20, LIVE = ['waiting', 'live', 'stale'];
+let S = null, ovOn = localStorage.getItem('v32-ov') !== 'off', size = localStorage.getItem('v32-ov-size') || 'normal';
+let revealKey, revealTimer, bannerKey = null;
+$('ovToggle').checked = ovOn;
+$('ovToggle').onchange = () => { ovOn = $('ovToggle').checked; localStorage.setItem('v32-ov', ovOn ? 'on' : 'off'); render(); };
+$('ov').addEventListener('click', e => {
+  const b = e.target.closest('[data-ov]');
+  if (!b) return;
+  size = b.dataset.ov; localStorage.setItem('v32-ov-size', size); render();
+});
+
+window.desktop.onState(s => { S = s; render(); });
+$('openGame').onclick = () => window.desktop.act('show');
+window.desktop.onPreview(image => {
+  if (!LIVE.includes(S?.capture?.status)) return;
+  $('previewImage').src = image;
+  $('previewImage').hidden = false;
+  $('previewMessage').hidden = true;
+});
+
+function render() {
+  const c = S && S.capture, on = !!(c && LIVE.includes(c.status));
+  const results = S?.values?.slice(-12) || [];
+  const recent = $('recentResults');
+  recent.hidden = !results.length;
+  recent.innerHTML = `<span>Recent results</span>${results.map(n => `<b>${esc(n)}</b>`).join('')}`;
+  $('openGame').hidden = !on;
+  if (!on) {
+    $('previewImage').hidden = true;
+    $('previewImage').removeAttribute('src');
+    $('previewMessage').hidden = false;
+    $('previewMessage').textContent = S ? 'Start capture to see the game here.' : 'Starting monitor…';
+  } else if ($('previewImage').hidden) {
+    $('previewMessage').textContent = 'Waiting for the game preview…';
+  }
+  control(false);
+  timer(c, on);
+  const receipt = $('betReceipt'), bet = on && S?.lastConfirmedBet;
+  receipt.hidden = !bet;
+  const betText = bet ? `Last confirmed bet · Player ${bet.number} · ${money(bet.amount)}` : '';
+  if (receipt.textContent !== betText) receipt.textContent = betText;
+  celebrate(on);
+  overlay(on);
+}
+
+function timer(c, on) {
+  const el = $('timer'), t = c && c.timer;
+  if (!on || t == null) { el.hidden = true; return; }
+  el.hidden = false;
+  $('tDigits').innerHTML = String(t).padStart(2, '0').split('').map(d => `<i>${esc(d)}</i>`).join('');
+  el.className = 'ov-timer' + (t <= 5 ? (t === 0 ? ' zero' : ' low') : '');
+  $('tIcon').textContent = t > 0 ? '⏳' : '🔒';
+  $('tLbl').textContent = t > 0 ? 'BETS CLOSE' : 'CLOSED';
+}
+
+// A short banner and confetti on each new result.
+function celebrate(on) {
+  const r = S && S.latest, key = r ? `${r.t}|${r.n}|${r.round || ''}` : null;
+  if (bannerKey === null) { bannerKey = key || ''; return; }
+  if (!key || key === bannerKey) return;
+  bannerKey = key;
+  if (!on) return;
+  const box = $('preview');
+  box.querySelectorAll('.win-banner,.confetti-piece').forEach(el => el.remove());
+  const b = document.createElement('div');
+  b.className = 'win-banner'; b.textContent = `🎉 WIN: Player ${r.n}!`; box.appendChild(b);
+  const colors = ['#22c55e', '#facc15', '#38bdf8', '#f472b6', '#a78bfa'];
+  for (let i = 0; i < 28; i++) {
+    const p = document.createElement('div');
+    p.className = 'confetti-piece';
+    p.style.left = `${5 + Math.random() * 90}%`; p.style.background = colors[i % colors.length]; p.style.animationDelay = `${(Math.random() * 0.4).toFixed(2)}s`;
+    box.appendChild(p);
+  }
+  setTimeout(() => { b.remove(); box.querySelectorAll('.confetti-piece').forEach(el => el.remove()); }, 2600);
+}
+
+function bestValueBet(t, win) {
+  if (!t || !win) return null;
+  let best = null;
+  const check = (label, ev, o) => { if (o > 1 && (!best || ev > best.ev)) best = { label, ev, odds: o }; };
+  for (const p of PLAYERS) {
+    const w = win[p];
+    if (t.back && t.back[p] > 1) check(`Back P${p}`, w * t.back[p] - 1, t.back[p]);
+    if (t.lay && t.lay[p] > 1) check(`Lay P${p}`, 1 - w * t.lay[p], t.lay[p]);
+    if (t.odd && t.odd[p] > 1) check(`Odd P${p}`, 0.5 * t.odd[p] - 1, t.odd[p]);
+    if (t.even && t.even[p] > 1) check(`Even P${p}`, 0.5 * t.even[p] - 1, t.even[p]);
+  }
+  return best;
+}
+const share = v => Object.fromEntries(PLAYERS.map(p => [p, v.length ? v.filter(x => x === p).length / v.length : null]));
+
+function overlay(on) {
+  const ov = $('ov');
+  const r = S && S.latest, rKey = r ? `${S.total}|${r.t}|${r.n}|${r.round || ''}` : '';
+  if (!on || !ovOn) { ov.hidden = true; revealKey = rKey; $('reveal').innerHTML = ''; return; }
+  ov.hidden = false;
+  // A card flips over for each new result.
+  if (revealKey === undefined) revealKey = rKey;
+  else if (rKey && rKey !== revealKey) {
+    revealKey = rKey;
+    clearTimeout(revealTimer);
+    $('reveal').innerHTML = `<div class="ov-reveal"><div class="ov-card"><div class="ov-card-face ov-card-back">V32</div><div class="ov-card-face ov-card-front" style="background:${COLOR[r.n] || '#2b6cb0'}">P${Number(r.n)}</div></div><div class="ov-reveal-info"><b>Card revealed: Player ${Number(r.n)}</b>${r.round ? `<div class="muted">Round ${esc(r.round)}</div>` : ''}</div></div>`;
+    const card = $('reveal').querySelector('.ov-card');
+    requestAnimationFrame(() => requestAnimationFrame(() => card && card.classList.add('flipped')));
+    revealTimer = setTimeout(() => { $('reveal').innerHTML = ''; }, 3600);
+  }
+  const c = S.capture, values = S.values || [], win = S.win || {}, A = S.liveAuto;
+  const last = values[values.length - 1], n = Math.min(OV_N, values.length);
+  const now = share(values.slice(-OV_N)), before = share(values.slice(-OV_N - 1, -1));
+  const likely = PLAYERS.reduce((a, b) => (win[b] > win[a] ? b : a));
+  const pp = x => (x > 0 ? '+' : x < 0 ? '−' : '±') + Math.abs(x * 100).toFixed(1);
+  const ev = bestValueBet(S.tableOdds, win);
+  const evTag = ev ? ` · <span class="${ev.ev >= 0 ? 'up' : 'flat'}">EV: ${esc(ev.label)} (${ev.ev >= 0 ? '+' : ''}${(ev.ev * 100).toFixed(1)}%)</span>` : '';
+  if (size === 'min') {
+    ov.className = 'ov min';
+    $('body').innerHTML = `<div class="ov-mini">${A ? `<span class="flat">auto</span> <span class="dot" style="background:${COLOR[A.nextPick]}"></span><b>P${A.nextPick}</b> <span class="flat">${esc(A.nextMethod.replace('Always ', ''))}</span>` : ''}`
+      + `${last != null ? ` · last P${last}` : ''}${c.timer != null ? ` · ⏳ ${c.timer}s` : ''}${evTag} · best odds P${likely}${c.balance != null ? ` · ${money(c.balance)}` : ''}`
+      + `<span class="ov-btns"><button data-ov="normal" title="Restore">▢</button></span></div>`;
+    return;
+  }
+  ov.className = 'ov' + (size === 'max' ? ' max' : '');
+  const rows = PLAYERS.map(p => {
+    const diff = now[p] == null ? null : now[p] - win[p];
+    const move = now[p] == null || before[p] == null || values.length < 2 ? 0 : now[p] - before[p];
+    const arrow = move > 1e-9 ? '<span class="up">▲</span>' : move < -1e-9 ? '<span class="down">▼</span>' : '<span class="flat">•</span>';
+    return `<tr class="${p === likely ? 'likely' : ''}"><td><span class="dot" style="background:${COLOR[p]}"></span>P${p}${p === likely ? ' <span class="star">★ most likely</span>' : ''}${p === last ? ' <span class="lastw">last</span>' : ''}</td>`
+      + `<td>${pct(win[p])}</td><td>${now[p] == null ? '–' : pct(now[p])} ${arrow}</td>`
+      + `<td class="${diff == null ? 'flat' : diff > 0.0005 ? 'up' : diff < -0.0005 ? 'down' : 'flat'}">${diff == null ? '–' : pp(diff)}</td></tr>`;
+  }).join('');
+  const btns = `<span class="ov-btns"><button data-ov="min" title="Minimise">–</button><button data-ov="${size === 'max' ? 'normal' : 'max'}" title="${size === 'max' ? 'Normal size' : 'Maximise'}">${size === 'max' ? '❐' : '□'}</button></span>`;
+  const timerTag = c.timer != null ? ` · <span class="${c.timer <= 5 ? 'down' : 'up'}">⏳ ${c.timer}s</span>` : '';
+  $('body').innerHTML = `<h4>WIN % · LAST ${n} ROUNDS${timerTag}${c.balance != null ? ` · BAL ${money(c.balance)}` : ''}${btns}</h4>`
+    + `<table><thead><tr><th>Player</th><th>True</th><th>Last ${n}</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>`
+    + pickStrip(likely, last, win, A)
+    + (ev ? `<div class="foot">Best value vs true odds: <b class="${ev.ev >= 0 ? 'up' : ''}">${esc(ev.label)} @ ${ev.odds} (${ev.ev >= 0 ? '+' : ''}${(ev.ev * 100).toFixed(1)}% EV)</b></div>` : '')
+    + `<div class="foot">Change = last ${n} − true, in points. Swings don't predict the next round.</div>`;
+}
+
+// Next pick, last round and hit rate; the auto figures are worked out by the server's game.js.
+function pickStrip(best, last, win, A) {
+  const live = S.liveValues || 0, bHits = S.liveBestHits || 0, back = S.back || {};
+  if (!A) return '<div class="pick"><div><span class="k">Next round · auto</span><span class="flat">working it out…</span></div></div>';
+  const lastCell = last == null ? '<span class="flat">waiting</span>'
+    : `<b>P${last} won</b> · ${A.lastAuto == null ? '' : A.lastAuto === last ? '<span class="up">✓ auto hit</span>' : `<span class="down">✗ auto missed</span> <span class="flat">(picked P${A.lastAuto})</span>`}`;
+  const rate = A.aN ? `<b>${pct(A.aHits / A.aN)}</b> <span class="flat">auto · ${A.aHits} of ${A.aN}</span> &nbsp; <b>${pct(bHits / Math.max(1, live))}</b> <span class="flat">always ${best} · ${bHits} of ${live}</span>` : '<span class="flat">waiting for the first round</span>';
+  const bar = PLAYERS.map(p => { const o = back[p] ? ` @ ${back[p]}` : ''; return p === A.nextPick ? `<b>▶ ${p}+${o}</b>` : `<span class="flat">${p}+${o}</span>`; }).join(' &nbsp;·&nbsp; ');
+  return `<div class="pick"><div><span class="k">Table players</span>${bar}</div>`
+    + `<div><span class="k">Next round · auto</span><b>Player ${A.nextPick}</b> <span class="flat">· ${esc(A.nextMethod)}${A.hitRate != null ? ` (${pct(A.hitRate)} over last ${A.rounds})` : ''}</span></div>`
+    + `<div><span class="k">Best odds</span>Player ${best} · ${pct(win[best])} · fair odds ${(1 / win[best]).toFixed(2)}</div>`
+    + `<div><span class="k">Last round</span>${lastCell}</div><div><span class="k">Hit rate (this capture)</span>${rate}</div>${autoplay()}</div>`;
+}
+function autoplay() {
+  const P = S.practice;
+  if (!P || !P.active) return '';
+  const st = Math.min(P.nextStake, P.balance), by = P.nextChosen ? P.nextChosen.method : P.method, net = P.balance - P.startBalance;
+  const lb = (P.bets || []).filter(b => !b.void).slice(-1)[0];
+  return `<div class="auto"><span class="k">Autoplay (pretend)</span><b>Player ${P.nextPick}</b> · ${money(st)}${P.nextOdds ? ` @ ${P.nextOdds}` : ''} <span class="flat">· ${esc(by)}</span>`
+    + `<br><span class="k"></span>${lb ? `last bet ${lb.win ? '<span class="up">won ' : '<span class="down">lost '}${money(Math.abs(lb.change))}</span> · ` : ''}`
+    + `balance ${money(P.balance)} <span class="${net > 0 ? 'up' : net < 0 ? 'down' : 'flat'}">(${net >= 0 ? '+' : '−'}${money(Math.abs(net))})</span> · won ${P.wins} of ${P.rounds}</div>`;
+}
+
+// ---- Control the game: clicks, scrolling and typing go to the server's game window.
+let ctlOn = localStorage.getItem('v32-ctl') === 'on', textBuf = '', textTimer = null, wheelDy = 0, wheelDx = 0, wheelAt = null, hintTimer = null;
+$('ctlToggle').checked = ctlOn;
+$('ctlToggle').onchange = () => { ctlOn = $('ctlToggle').checked; localStorage.setItem('v32-ctl', ctlOn ? 'on' : 'off'); render(); if (ctlOn) $('preview').focus(); };
+$('gBack').onclick = () => send({ type: 'back' });
+$('gReload').onclick = () => send({ type: 'reload' });
+
+function control(on) {
+  const active = on && ctlOn, box = $('preview');
+  box.classList.toggle('control', active);
+  box.tabIndex = active ? 0 : -1;
+  $('gBack').hidden = $('gReload').hidden = !active;
+  $('ctlToggle').disabled = !on;
+}
+function hint(text, err) {
+  const box = $('preview');
+  let h = box.querySelector('.ctl-hint');
+  if (!h) { h = document.createElement('div'); h.className = 'ctl-hint'; box.appendChild(h); }
+  h.textContent = text; h.classList.toggle('err', !!err);
+  clearTimeout(hintTimer); hintTimer = setTimeout(() => h.remove(), err ? 4000 : 1500);
+}
+async function send(d) {
+  const r = await window.desktop.input(d);
+  if (r && !r.ok && r.error) hint(r.error, true);
+}
+// Where the pointer is on the game picture, as fractions; null outside the picture (letterbox bars).
+function spot(e) {
+  const img = $('preview').querySelector('img');
+  if (!img || !img.naturalWidth) return null;
+  const r = img.getBoundingClientRect(), k = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
+  const w = img.naturalWidth * k, h = img.naturalHeight * k, left = r.left + (r.width - w) / 2, top = r.top + (r.height - h) / 2;
+  const x = (e.clientX - left) / w, y = (e.clientY - top) / h;
+  return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : null;
+}
+const controlling = e => ctlOn && $('preview').classList.contains('control') && !e.target.closest('.ov,.ov-timer');
+function flushText() { clearTimeout(textTimer); textTimer = null; if (textBuf) { const t = textBuf; textBuf = ''; send({ type: 'text', text: t }); } }
+
+$('preview').addEventListener('click', e => {
+  if (!controlling(e)) return;
+  const p = spot(e);
+  if (!p) return;
+  $('preview').focus();
+  flushText();
+  send({ type: 'click', ...p, double: e.detail === 2 });
+});
+$('preview').addEventListener('contextmenu', e => {
+  if (!controlling(e)) return;
+  e.preventDefault();
+  const p = spot(e);
+  if (p) send({ type: 'click', ...p, button: 'right' });
+});
+$('preview').addEventListener('wheel', e => {
+  if (!controlling(e)) return;
+  const p = spot(e);
+  if (!p) return;
+  e.preventDefault();
+  wheelDy += e.deltaY; wheelDx += e.deltaX;
+  if (wheelAt) return;
+  wheelAt = setTimeout(() => { send({ type: 'wheel', ...p, dx: wheelDx, dy: wheelDy }); wheelDx = wheelDy = 0; wheelAt = null; }, 120);
+}, { passive: false });
+const KEYS = { Enter: 'Enter', Backspace: 'Backspace', Delete: 'Delete', Tab: 'Tab', Escape: 'Escape', ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown' };
+$('preview').addEventListener('keydown', e => {
+  if (!controlling(e)) return;
+  if (e.metaKey || e.ctrlKey) return;            // ⌘V arrives as a paste event below
+  if (KEYS[e.key]) { e.preventDefault(); flushText(); send({ type: 'key', key: KEYS[e.key] }); return; }
+  if (e.key.length === 1) {
+    e.preventDefault();
+    textBuf += e.key;
+    clearTimeout(textTimer); textTimer = setTimeout(flushText, 150);
+  }
+});
+$('preview').addEventListener('paste', e => {
+  if (!controlling(e)) return;
+  const t = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+  if (!t) return;
+  e.preventDefault(); flushText();
+  send({ type: 'text', text: t.slice(0, 500) });
+});
+</script>
+</body></html>

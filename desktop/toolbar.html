@@ -1,0 +1,100 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Toolbar</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+:root{color-scheme:dark;--bar:#121821;--line:#232d3a;--text:#e7ecf1;--muted:#8b98a7;--seg:#1b2430;--seg-on:#2c3a4c;
+  --accent:#5b9bff;--good:#5fc28f;--warn:#f5c04a;--bad:#ef7b7a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;user-select:none;-webkit-user-select:none}
+body{background:var(--bar);color:var(--text);font:13px/1 -apple-system,system-ui,sans-serif;border-bottom:1px solid var(--line)}
+.bar{height:100%;display:flex;align-items:center;gap:12px;padding:0 12px 0 86px;-webkit-app-region:drag}
+/* !important: the buttons' all:unset would otherwise reset this, turning them into drag handles. */
+.bar>:not(.spacer),.bar button{-webkit-app-region:no-drag!important}
+.spacer{flex:1;align-self:stretch;-webkit-app-region:drag}
+.seg{display:inline-flex;background:var(--seg);border:1px solid var(--line);border-radius:8px;padding:2px}
+.seg button{all:unset;cursor:default;padding:6px 10px;border-radius:6px;color:var(--muted);font-weight:500}
+.seg button:hover{color:var(--text)}
+.seg button[aria-pressed=true]{background:var(--seg-on);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.35)}
+.seg button:disabled{opacity:.4}
+.seg button:focus-visible,.btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.status{display:inline-flex;align-items:center;gap:8px;padding:5px 10px;border-radius:999px;background:var(--seg);border:1px solid var(--line);white-space:nowrap;font-variant-numeric:tabular-nums}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.practice-badge{padding:3px 7px;border:1px solid #9877c5;border-radius:5px;color:#e1c9ff;font-size:11px;font-weight:700;white-space:nowrap}
+.status.live .dot{background:var(--good);box-shadow:0 0 0 3px rgba(95,194,143,.18)}
+.status.waiting .dot,.status.starting .dot{background:var(--warn)}
+.status.stale .dot{background:var(--bad)}
+.status .sep{color:var(--line)}
+.status .bal{font-weight:600}
+.status .timer.low{color:var(--warn)}
+.bet-receipt{padding:5px 8px;border:1px solid var(--good);border-radius:7px;color:var(--good);font-weight:600;white-space:nowrap}
+.btn{all:unset;cursor:default;display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border-radius:7px;background:var(--seg);border:1px solid var(--line);color:var(--text);font-weight:500;white-space:nowrap}
+.btn:hover{background:var(--seg-on)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.stop{background:#3a2326;border-color:#5a3236;color:#ffd9d8}
+.btn:disabled{opacity:.45}
+.btn.icon{padding:6px 9px}
+@media (max-width:1380px){.hide-narrow{display:none}}
+@media (max-width:1180px){.status #stMore{display:none}}
+</style></head>
+<body>
+<div class="bar">
+  <div class="seg" role="tablist" aria-label="Views">
+    <button data-tab="dashboard" aria-pressed="true" title="Overview (⌘1)">Overview</button>
+    <button data-tab="live" aria-pressed="false" title="Live view (⌘2)">Live view</button>
+    <button data-tab="practice" aria-pressed="false" title="Practice autoplay (⌘3)">Practice</button>
+    <button data-tab="predictions" aria-pressed="false" title="Predicted vs real result, Model lab (⌘4)">Predictions</button>
+    <button data-tab="charts" aria-pressed="false" title="Win / loss, trend, wins by player, session results (⌘5)">Charts</button>
+    <button data-tab="odds" aria-pressed="false" title="All the ways to win, true chances (⌘6)">Odds</button>
+    <button data-tab="history" aria-pressed="false" title="Past sessions, captured results, round history (⌘7)">History</button>
+  </div>
+  <div class="spacer"></div>
+  <span class="bet-receipt" id="betReceipt" role="status" hidden></span>
+  <span class="practice-badge" id="practiceBadge" role="status" hidden>Practice mode · simulated</span>
+  <div class="status" id="status" aria-live="polite"><span class="dot"></span><span id="stText">Not connected</span><span id="stMore"></span></div>
+  <button class="btn primary" id="capture" disabled>▶ Start capture</button>
+  <button class="btn hide-narrow" id="show" disabled title="Show the game in the app's Live view">Show game</button>
+  <button class="btn icon" id="settings" title="Monitor settings" aria-label="Monitor settings">⚙</button>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const LABEL = {stopped: 'Stopped', starting: 'Starting…', waiting: 'Waiting for rounds', live: 'Live', stale: 'No new rounds'};
+const money = n => '₹' + Number(n).toLocaleString('en-IN', {maximumFractionDigits: 2});
+let s = {connected: false};
+
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => window.desktop.act(b.dataset.tab));
+$('capture').onclick = () => window.desktop.act(running() ? 'stop' : 'start');
+$('show').onclick = () => window.desktop.act('show');
+$('settings').onclick = () => window.desktop.act(s.connected ? 'settings' : 'server');
+
+const running = () => ['starting', 'waiting', 'live', 'stale'].includes(s.capture);
+
+window.desktop.onStatus(next => {
+  s = next;
+  $('practiceBadge').hidden = !s.connected || !s.practiceActive;
+  document.querySelectorAll('[data-tab]').forEach(b => {
+    b.setAttribute('aria-pressed', String(b.dataset.tab === s.tab));
+    b.disabled = !s.connected && b.dataset.tab !== 'dashboard';
+  });
+  const st = $('status');
+  st.className = 'status ' + (s.connected ? s.capture : '');
+  $('stText').textContent = s.connected ? (LABEL[s.capture] || s.capture) : 'Not connected';
+  st.title = s.note || '';
+  let more = '';
+  if (s.connected && s.balance != null) more += `<span class="sep">|</span><span class="bal">${money(s.balance)}</span>`;
+  if (s.connected && s.timer != null && s.capture === 'live') more += `<span class="sep">|</span><span class="timer${s.timer <= 5 ? ' low' : ''}">⏳ ${s.timer}s</span>`;
+  $('stMore').innerHTML = more;
+  const receipt = $('betReceipt'), bet = s.connected && s.tab === 'live' && running() && s.lastConfirmedBet;
+  receipt.hidden = !bet;
+  const betText = bet ? `Last bet · P${bet.number} · ${money(bet.amount)}` : '';
+  if (receipt.textContent !== betText) receipt.textContent = betText;
+  receipt.title = bet ? `Last confirmed Auto-click bet · Round ${bet.round}` : '';
+  const cap = $('capture');
+  cap.disabled = !s.connected || s.capture === 'starting';
+  cap.className = 'btn ' + (running() ? 'stop' : 'primary');
+  cap.textContent = running() ? '■ Stop capture' : '▶ Start capture';
+  $('show').disabled = !s.connected || !running();
+  $('settings').title = s.connected ? 'Monitor settings' : 'Server settings';
+});
+</script>
+</body></html>

@@ -6,7 +6,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const V32 = require('../lib/game');
+const {readBetSignals} = require('../lib/clicker');
 const {createMonitor} = require('../server');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'v32-e2e-'));
@@ -31,9 +31,50 @@ async function chromeAvailable() {
   return false;
 }
 
+test('the reader refreshes an unchanged closed market after five seconds', async t => {
+  const {chromium} = require('playwright-core');
+  const browser = await chromium.launch({channel:'chrome', headless:true}).catch(() =>
+    chromium.launch({channel:'msedge', headless:true}).catch(() => null));
+  if (!browser) return t.skip('Google Chrome / Microsoft Edge not installed');
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<div>Round ID: TEST001</div><div>Last Result</div>' +
+      '<div><span>8</span><span>9</span><span>10</span><span>11</span><span>8</span></div>' +
+      [8,9,10,11].map(n => `<div>Player ${n} 0 0</div>`).join(''));
+    const source = fs.readFileSync(path.join(__dirname, '../lib/capture.js'), 'utf8');
+    const snapshots = await page.evaluate(source => {
+      const reports = [];
+      let now = 100000, scan;
+      const originalNow = Date.now, originalInterval = window.setInterval;
+      Date.now = () => now;
+      window.setInterval = callback => { scan = callback; };
+      window.__v32Report = snapshot => reports.push(snapshot);
+      try {
+        window.eval(source);
+        scan();
+        now += 4999;
+        scan();
+        const countBeforeDeadline = reports.length;
+        now++;
+        scan();
+        return {reports, countBeforeDeadline};
+      } finally {
+        Date.now = originalNow;
+        window.setInterval = originalInterval;
+      }
+    }, source);
+    assert.strictEqual(snapshots.countBeforeDeadline, 1);
+    assert.strictEqual(snapshots.reports.length, 2);
+    assert.strictEqual(snapshots.reports[0].marketClosed, true);
+    assert.deepStrictEqual(snapshots.reports[1], snapshots.reports[0]);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('end to end with a real browser', async t => {
   if (!(await chromeAvailable())) { t.skip('Google Chrome / Microsoft Edge not installed'); return; }
-  const m = createMonitor({port: 0, dataDir: tmp(), profileDir: tmp(), headless: true, demo: true});
+  const m = createMonitor({port: 0, dataDir: tmp(), profileDir: tmp(), headless: true, demo: true, autoClickRandom: () => 0.5});
   const port = await m.listen();
   const base = `http://localhost:${port}`;
   const post = (p, body = {}) => fetch(base + p, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).then(r => r.json());
@@ -97,8 +138,32 @@ test('end to end with a real browser', async t => {
 
     await t.test('several rounds between readings are all caught', async () => {
       const before = m.state().values.length;
-      await demo(() => window.__demo.burst(3));
+      await demo(() => {
+        const decoy = document.createElement('div');
+        decoy.id = 'hidden-result-template';
+        decoy.textContent = 'History template';
+        for (let i = 0; i < 20; i++) {
+          const item = document.createElement('span');
+          item.hidden = true;
+          item.textContent = '11';
+          decoy.appendChild(item);
+        }
+        document.getElementById('balls').before(decoy);
+        window.__demo.burst(3);
+        const results = document.getElementById('balls');
+        for (let i = 0; i < 12; i++) {
+          const placeholder = document.createElement('span');
+          placeholder.hidden = true;
+          placeholder.style.display = 'none';
+          placeholder.textContent = 'loading';
+          results.appendChild(placeholder);
+        }
+      });
       await settle();
+      await demo(() => {
+        document.getElementById('hidden-result-template').remove();
+        document.querySelectorAll('#balls > [hidden]').forEach(item => item.remove());
+      });
       const s = m.state(), h = await truth();
       assert.strictEqual(s.values.length, before + 3);
       assert.deepStrictEqual(s.values, h.slice(-s.values.length));
@@ -116,9 +181,24 @@ test('end to end with a real browser', async t => {
     });
 
     await t.test('inactivity disconnect is reconnected automatically (only the Reconnect button)', async () => {
-      await demo(() => window.__demo.disconnect());
+      await demo(() => {
+        const hidden = document.createElement('button');
+        hidden.id = 'hidden-reconnect';
+        hidden.style.display = 'none';
+        hidden.textContent = 'Reconnect';
+        document.body.prepend(hidden);
+        window.__demo.disconnect();
+      });
       await until(async () => (await demo(() => window.__demo.reconnected)) === 1, 'Reconnect to be clicked', 20000);
       await until(() => m.state().capture.reconnects === 1, 'the reconnect to be recorded', 5000);
+      assert.strictEqual(m.state().capture.resultGapPending, true);
+      for (let i = 0; i < 4 && m.state().capture.resultGapPending; i++) {
+        await demo(() => window.__demo.burst(1));
+        await sleep(650);
+      }
+      assert.strictEqual(m.state().capture.resultGapPending, false);
+      assert.strictEqual(m.state().recent[0].gap, true);
+      await demo(() => document.getElementById('hidden-reconnect').remove());
     });
 
     await t.test('balance, session and stop-loss alarm', async () => {
@@ -150,6 +230,12 @@ test('end to end with a real browser', async t => {
       assert.strictEqual(to.lay[11], 2.18, 'Player 11 Lay odds captured correctly');
       assert.strictEqual(to.odd[11], 1.97, 'Player 11 Odd odds captured correctly');
 
+      const beforeHistoryClick = await demo(() => window.__demo.placedBets.length);
+      const historyClick = await post('/api/click', {number: 'auto', amount: 20});
+      assert.strictEqual(historyClick.ok, false);
+      assert.match(historyClick.error, /Collecting|History-based|break-even/);
+      assert.strictEqual(await demo(() => window.__demo.placedBets.length), beforeHistoryClick);
+
       // 2. Manual click on Player 11 with ₹20 (verifies Back odds 2.08 is clicked, stake 20 typed, and Place Bet pressed)
       const clickRes = await post('/api/click', {number: 11, amount: 20});
       assert.strictEqual(clickRes.ok, true);
@@ -169,9 +255,14 @@ test('end to end with a real browser', async t => {
       assert.strictEqual(noReceipt.unconfirmed, true);
       assert.match(noReceipt.error, /My Bet did not confirm/i);
       await demo(() => { window.__demo.suppressReceipt = false; window.__demo.lastBet = null; });
+      const retry = await post('/api/click', {number: 11, amount: 20});
+      assert.strictEqual(retry.ok, false);
+      assert.match(retry.error, /last submission or its result could not be verified/i);
+      assert.strictEqual(await demo(() => window.__demo.lastBet), null);
+      await post('/api/autoclick/toggle', {enabled: true, amount: 20});
+      await post('/api/autoclick/toggle', {enabled: false});
 
-      // Live tables can take a few seconds to list the bet, may list it outside the "My Bet" box,
-      // or may only debit the balance. Each of these is still a confirmed bet.
+      // A matching bet row can appear late and outside the My Bet box.
       await demo(() => { window.__demo.receiptDelay = 3000; window.__demo.receiptOutside = true; });
       const slow = await post('/api/click', {number: 11, amount: 20});
       assert.strictEqual(slow.ok, true, `a bet listed after 3 s outside the My Bet box is confirmed: ${slow.error}`);
@@ -179,9 +270,11 @@ test('end to end with a real browser', async t => {
       await demo(() => { Object.assign(window.__demo, {receiptDelay: 0, receiptOutside: false, debitOnly: true}); });
       const balBefore = await demo(() => Number(document.getElementById('bal').textContent));
       const debit = await post('/api/click', {number: 11, amount: 20});
-      assert.strictEqual(debit.ok, true, `a balance drop of exactly the stake confirms the bet: ${debit.error}`);
-      assert.strictEqual(debit.receipt.via, 'balance');
+      assert.strictEqual(debit.unconfirmed, true, 'a balance drop alone cannot identify the bet');
+      assert.strictEqual(m.state().autoClick.receiptHold, true);
       await demo(b => { window.__demo.debitOnly = false; window.__demo.setBalance(b); window.__demo.lastBet = null; }, balBefore);
+      await post('/api/autoclick/toggle', {enabled: true, amount: 20});
+      await post('/api/autoclick/toggle', {enabled: false});
 
       // The dashboard's one-time button must click the actual bet control and submit the stake.
       // Include a misleading "My Bet" button before an unlabeled BET control: generic substring
@@ -192,6 +285,9 @@ test('end to end with a real browser', async t => {
         await dashboard.goto(base);
         await until(async () => await dashboard.locator('#ovTimer').isVisible(), 'the live countdown overlay to appear', 5000);
         assert.match(await dashboard.locator('#ovTimerSec').innerText(), /^\d+$/);
+        // Freeze the demo so its live countdown cannot overwrite the injected snapshots.
+        await demo(() => window.__demo.pause(true));
+        await sleep(400);
         m.onSnapshot({timer: null});
         await until(async () => !(await dashboard.locator('#ovTimer').isVisible()), 'the countdown overlay to hide when no timer is readable', 5000);
         m.onSnapshot({timer: 27});
@@ -227,46 +323,132 @@ test('end to end with a real browser', async t => {
         await dashboard.close();
       }
 
-      // 3. Immediate auto-click when enabled while betting is open
-      await demo(() => { window.__demo.lastBet = null; });
-      await demo(() => {
-        document.querySelectorAll('.odds-row[data-player="11"] button').forEach(b => {
-          b.dataset.testOriginal = b.textContent; b.textContent = 'LOCKED';
-        });
-      });
-      // Auto-pick must resolve its selected strategy to a real player before betting.
-      // This exercises real click handling only on the local demo table.
-      const history = m.state().values;
-      const chosen = V32.autoChoose(history);
-      const expectedPlayer = V32.SYSTEMS[chosen.method](history);
-      await post('/api/autoclick/toggle', {enabled: true, number: 'auto', amount: 20});
-      await until(() => /Waiting for betting to open/.test(m.state().autoClick.lastAction?.error || ''), 'auto-click to wait while the market is locked', 5000);
-      await demo(() => document.querySelectorAll('.odds-row[data-player="11"] button').forEach(b => {
-        b.textContent = b.dataset.testOriginal; delete b.dataset.testOriginal;
-      }));
-      await until(async () => {
-        const b = await demo(() => window.__demo.lastBet);
-        return b && b.player === expectedPlayer && b.amount === 20;
-      }, 'immediate auto-click on enable', 10000);
-      await until(() => m.state().autoClick.lastAction?.ok === true
-        && m.state().autoClick.lastAction.number === expectedPlayer,
-      'My Bet receipt confirmation', 5000);
-      assert.strictEqual(m.state().autoClick.lastAction.number, expectedPlayer);
-      assert.strictEqual(m.state().autoClick.lastAction.ok, true);
+      // Drive the local demo clock deterministically. A random value of 0.5 picks 20 seconds remaining.
+      const clock = async (round, timer) => {
+        await demo(({round, timer}) => {
+          window.__demo.pause(true);
+          document.getElementById('rid').textContent = round;
+          document.getElementById('timer').textContent = String(timer).padStart(2, '0');
+        }, {round, timer});
+        await until(() => m.state().capture.round === round && m.state().capture.timer === timer,
+          `demo countdown ${timer} on ${round}`);
+      };
+      const expectedPlayer = 11;
+      const betCount = () => demo(() => window.__demo.placedBets.length);
+      const before = await betCount();
 
-      // 4. Auto-click for the next round after results update
-      await demo(() => { window.__demo.lastBet = null; });
-      const previousCount = m.state().values.length;
+      await post('/api/autoclick/toggle', {enabled: true, number: 'auto', amount: 20});
+      await clock('TESTAUTOSKIP', 30);
+      await clock('TESTAUTOSKIP', 16);
+      await until(() => m.state().autoClick.lastAction?.round === 'TESTAUTOSKIP', 'history strategy skipped');
+      assert.strictEqual(await betCount(), before);
+      assert.match(m.state().autoClick.lastAction.error, /Collecting|History-based|break-even/);
+      assert.strictEqual(m.state().autoClick.lastConfirmedBet, null);
+
+      await clock('TESTROUND01', 30);
+      await post('/api/autoclick/toggle', {enabled: true, number: '11', amount: 20});
+      await clock('TESTROUND01', 21);
+      await sleep(650);
+      assert.strictEqual(await betCount(), before);
+
+      await clock('TESTROUND01', 20);
+      await until(() => m.state().autoClick.lastAction?.round === 'TESTROUND01', 'timed bet outcome', 12000);
+      assert.strictEqual(m.state().autoClick.lastAction.ok, true,
+        JSON.stringify(m.state().autoClick.lastAction));
+      assert.strictEqual(m.state().autoClick.lastAction.number, expectedPlayer);
+      assert.deepStrictEqual(m.state().autoClick.lastConfirmedBet, {number:11, amount:20, round:'TESTROUND01'});
+      assert.strictEqual(await betCount(), before + 1);
+      await clock('TESTROUND01', 15);
+      await sleep(650);
+      assert.strictEqual(await betCount(), before + 1, 'the round submits only once');
+
+      await clock('TESTROUND02', 30);
+      await clock('TESTROUND02', 5);
+      await sleep(650);
+      assert.strictEqual(await betCount(), before + 1, 'no submission at the cutoff');
+
       await demo(() => window.__demo.burst(1));
-      await until(() => m.state().values.length > previousCount, 'the next captured result', 8000);
-      const nextHistory = m.state().values;
-      const nextChoice = V32.autoChoose(nextHistory);
-      const nextExpectedPlayer = V32.SYSTEMS[nextChoice.method](nextHistory);
-      await until(async () => {
-        const b = await demo(() => window.__demo.lastBet);
-        return b && b.player === nextExpectedPlayer && b.amount === 20;
-      }, 'auto-click for next round to be placed', 15000);
+      const beforeCutoff = m.state().total;
+      await demo(() => window.__demo.burst(1));
+      await until(() => m.state().total > beforeCutoff, 'results advance before the next timed fixture');
+      await clock('TESTROUND03', 30);
+      await demo(() => {
+        document.getElementById('stakeInput').addEventListener('input', () => {
+          document.getElementById('timer').textContent = '05';
+        }, {once: true});
+      });
+      await clock('TESTROUND03', 20);
+      await until(() => m.state().autoClick.lastAction?.round === 'TESTROUND03', 'prepared bet cancelled');
+      assert.match(m.state().autoClick.lastAction.error, /cutoff/);
+      assert.deepStrictEqual(m.state().autoClick.lastConfirmedBet, {number:11, amount:20, round:'TESTROUND01'});
+      assert.strictEqual(await betCount(), before + 1, 'no submission after preparing the slip at the cutoff');
       await post('/api/autoclick/toggle', {enabled: false});
+    });
+
+    await t.test('compact My Bet rows and loss protection', async () => {
+      const signals = () => readBetSignals(game().mainFrame(), 11, 100, {odds: 2.08, side: 'back'});
+      const fixture = await demo(() => {
+        const node = document.createElement('section');
+        node.id = 'receipt-fixture';
+        node.innerHTML = '<h3>My Bets</h3><div class="bet-slip"><table><tbody><tr class="back"><td>Player 11</td><td>2.08</td><td>100</td></tr></tbody></table></div>';
+        document.body.appendChild(node);
+        return node.querySelector('tr').textContent;
+      });
+      assert.strictEqual(fixture, 'Player 112.08100');
+      assert.strictEqual((await signals()).receiptRows, 0, 'a bet-slip row is not a receipt');
+      await demo(() => document.querySelector('#receipt-fixture .bet-slip').classList.remove('bet-slip'));
+      assert.strictEqual((await signals()).receiptRows, 1, 'the same cells in My Bets count as a receipt');
+      await demo(() => document.querySelector('#receipt-fixture').remove());
+      assert.strictEqual((await signals()).placedCount, null, 'no Placed Bet tab means no count');
+      await demo(() => {
+        const tab = document.createElement('span');
+        tab.id = 'placed-tab';
+        tab.textContent = 'PLACED BET (0)';
+        document.body.appendChild(tab);
+      });
+      assert.strictEqual((await signals()).placedCount, 0);
+      await demo(() => { document.getElementById('placed-tab').textContent = 'PLACED BET (1)'; });
+      assert.strictEqual((await signals()).placedCount, 1, 'the Placed Bet tab counter is read');
+      await demo(() => document.getElementById('placed-tab').remove());
+
+      await post('/api/autoclick/toggle', {enabled: false, pauseAfterLoss: true});
+      const confirmed = await post('/api/click', {number: 8, amount: 20});
+      assert(confirmed.ok, confirmed.error);
+      const total = m.state().total;
+      await demo(() => {
+        const results = document.getElementById('balls');
+        const winner = document.createElement('span');
+        winner.textContent = '11';
+        results.firstElementChild.remove();
+        results.append(winner);
+      });
+      await until(() => m.state().total > total && m.state().autoClick.waitingForPrediction, 'pause after a confirmed loss');
+      assert.match(m.state().autoClick.lastAction.error, /paused after a loss/i);
+
+      await post('/api/autoclick/toggle', {enabled: true, number: '11', amount: 20});
+      await demo(() => { window.__demo.suppressReceipt = true; });
+      const unconfirmed = await post('/api/click', {number: 11, amount: 20});
+      assert.strictEqual(unconfirmed.unconfirmed, true);
+      assert.strictEqual(m.state().autoClick.receiptHold, true);
+      await post('/api/autoclick/toggle', {enabled: true, number: '11', amount: 20});
+      assert.strictEqual(m.state().autoClick.receiptHold, true, 'a redundant enable does not clear the hold');
+      await post('/api/autoclick/toggle', {enabled: false});
+      await post('/api/autoclick/toggle', {enabled: true, number: '11', amount: 20});
+      assert.strictEqual(m.state().autoClick.receiptHold, false, 'explicit re-enable acknowledges the receipt hold');
+      await post('/api/autoclick/toggle', {enabled: false, pauseAfterLoss: false});
+      await demo(() => { window.__demo.suppressReceipt = false; });
+    });
+
+    await t.test('a confirmed bet across a capture gap requires review even with loss pause off', async () => {
+      const before = m.state().total;
+      const accepted = await post('/api/click', {number: 11, amount: 20});
+      assert.strictEqual(accepted.ok, true, accepted.error);
+      await demo(() => window.__demo.burst(14));
+      await until(() => m.state().gaps.includes(before), 'the missed results to be recorded');
+      assert.strictEqual(m.state().autoClick.pauseAfterLoss, false);
+      assert.strictEqual(m.state().autoClick.receiptHold, true);
+      const retry = await post('/api/click', {number: 11, amount: 20});
+      assert.match(retry.error, /last submission or its result could not be verified/i);
     });
 
     await t.test('live view streams JPEG frames', async () => {
@@ -281,6 +463,30 @@ test('end to end with a real browser', async t => {
       }
       ctrl.abort();
       assert.ok(buf.includes(Buffer.from([0xff, 0xd8])), 'a JPEG frame arrived');
+    });
+
+    await t.test('remote input from the desktop app reaches the game window', async () => {
+      // Where the stake box is, as fractions of the page, like the Live view sends them.
+      const at = await demo(() => {
+        const el = document.getElementById('stakeInput');
+        el.value = '100';
+        el.scrollIntoView({block: 'center'});
+        const r = el.getBoundingClientRect();
+        return {x: (r.left + r.width - 4) / innerWidth, y: (r.top + r.height / 2) / innerHeight};
+      });
+      const clicked = await post('/api/input', {type: 'click', ...at});
+      assert.strictEqual(clicked.ok, true, JSON.stringify({at, clicked}));
+      assert.strictEqual(await demo(() => document.activeElement && document.activeElement.id), 'stakeInput');
+      await post('/api/input', {type: 'key', key: 'End'});
+      await post('/api/input', {type: 'text', text: '5'});
+      assert.strictEqual(await demo(() => document.getElementById('stakeInput').value), '1005');
+      await post('/api/input', {type: 'key', key: 'Backspace'});
+      assert.strictEqual(await demo(() => document.getElementById('stakeInput').value), '100');
+      assert.strictEqual((await post('/api/input', {type: 'wheel', ...at, dy: 120})).ok, true);
+      // Anything else is refused.
+      assert.strictEqual((await post('/api/input', {type: 'key', key: 'F12'})).ok, false);
+      assert.strictEqual((await post('/api/input', {type: 'click', x: 2, y: 0.5})).ok, false);
+      assert.strictEqual((await post('/api/input', {type: 'eval'})).ok, false);
     });
 
     await t.test('restarting capture marks the break as a gap', async () => {

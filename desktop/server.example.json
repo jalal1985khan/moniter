@@ -1,0 +1,6 @@
+{
+  "mode": "ssh",
+  "sshTarget": "user@your-server-ip",
+  "sshPort": 22,
+  "port": 4331
+}

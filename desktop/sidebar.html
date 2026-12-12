@@ -1,0 +1,200 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Controls</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+:root{color-scheme:dark;--bg:#10161e;--panel:#151c25;--line:#232d3a;--text:#e7ecf1;--muted:#8b98a7;--field:#0b1016;
+  --accent:#5b9bff;--good:#5fc28f;--warn:#f5c04a;--bad:#ef7b7a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--text);font:13px/1.45 -apple-system,system-ui,sans-serif;border-right:1px solid var(--line);overflow-y:auto;user-select:none;-webkit-user-select:none}
+.group{padding:14px 16px;border-bottom:1px solid var(--line)}
+.head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+h2{margin:0;font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.tag{font-size:11.5px;font-weight:600;text-align:right}
+.pos{color:var(--good)}.warn{color:var(--warn)}.neg,.err{color:var(--bad)}.muted{color:var(--muted)}
+input,select{width:100%;padding:7px 9px;border-radius:6px;border:1px solid var(--line);background:var(--field);color:var(--text);font:inherit;user-select:text;-webkit-user-select:text}
+input:focus,select:focus{outline:2px solid var(--accent);outline-offset:0;border-color:transparent}
+label{display:block;font-size:12px;color:var(--muted);margin-bottom:8px}
+label input,label select{margin-top:4px}
+.row{display:flex;gap:6px}
+.row>*{flex:1}
+button{all:unset;box-sizing:border-box;cursor:default;text-align:center;padding:7px 10px;border-radius:7px;background:#1f2834;border:1px solid var(--line);color:var(--text);font-weight:500;white-space:nowrap}
+button:hover{background:#273241}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:hover{filter:brightness(1.08)}
+button.danger{background:#3a2326;border-color:#5a3236;color:#ffd9d8}
+button:disabled{opacity:.45;filter:none}
+button.wide{display:block;width:100%;margin-top:8px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:3px 10px;font-variant-numeric:tabular-nums;margin-top:10px}
+.kv span:nth-child(odd){color:var(--muted)}
+.kv span:nth-child(even){text-align:right}
+.note{font-size:12px;color:var(--muted);margin:8px 0 0;white-space:pre-line;word-break:break-word;user-select:text;-webkit-user-select:text}
+.big{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;margin:2px 0 8px}
+.meter{margin:6px 0}
+.meter .lbl{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);margin-bottom:3px}
+.meter .bar{height:5px;border-radius:3px;background:#222c38;overflow:hidden}
+.meter .bar i{display:block;height:100%;background:var(--accent)}
+.meter.loss .bar i{background:var(--bad)}.meter.target .bar i{background:var(--good)}
+.hidden{display:none!important}
+.off{padding:30px 16px;color:var(--muted);text-align:center}
+</style></head>
+<body>
+<div class="off" id="offline">Not connected to the server.</div>
+<div id="ui" class="hidden">
+
+  <section class="group" aria-labelledby="gwH">
+    <div class="head"><h2 id="gwH">Game window</h2><span class="tag muted" id="capState"></span></div>
+    <input id="url" type="url" placeholder="Game address" aria-label="Game address" spellcheck="false">
+    <div class="row" style="margin-top:8px">
+      <button class="primary" id="start">Start capture</button>
+      <button id="stop">Stop</button>
+      <button id="show" title="Show the game in the app's Live view">Show game</button>
+    </div>
+    <p class="note" id="note"></p>
+    <div class="kv">
+      <span>Round ID</span><span id="roundId">–</span>
+      <span>Balance in game</span><span id="gameBal">–</span>
+      <span>Newest result side</span><span id="side">–</span>
+    </div>
+  </section>
+
+  <section class="group" aria-labelledby="psH">
+    <div class="head"><h2 id="psH">Playing session</h2><span class="tag" id="sesTag"></span></div>
+    <div id="noSession">
+      <div class="kv" id="liveStart" style="margin-top:0"><span>Starting balance</span><span><b id="liveStartV">–</b> <small class="muted">live</small></span></div>
+      <label id="startBalWrap" class="hidden">Starting balance <small>(the game's balance can't be read right now)</small>
+        <input id="startBal" type="number" min="0" step="0.01" placeholder="Your game balance"></label>
+      <button class="primary wide" id="startSession">Start session…</button>
+    </div>
+    <div id="inSession" class="hidden">
+      <div class="muted" style="font-size:12px">Net this session</div>
+      <div class="big" id="net">–</div>
+      <div class="meter loss"><div class="lbl"><span>Stop-loss used</span><span id="lossLbl"></span></div><div class="bar"><i id="lossBar"></i></div></div>
+      <div class="meter target"><div class="lbl"><span>Profit target</span><span id="targetLbl"></span></div><div class="bar"><i id="targetBar"></i></div></div>
+      <div class="meter"><div class="lbl"><span>Time</span><span id="timeLbl"></span></div><div class="bar"><i id="timeBar"></i></div></div>
+      <div class="kv">
+        <span>Started with</span><span id="sStart"></span>
+        <span>Balance now</span><span id="sBal"></span>
+        <span>Rounds since start</span><span id="sRounds"></span>
+      </div>
+      <div class="row hidden" id="manualBalRow" style="margin-top:8px">
+        <input id="manualBal" type="number" min="0" step="0.01" placeholder="Update balance" aria-label="Update balance by hand">
+        <button id="setBal" style="flex:0 0 auto">Update</button>
+      </div>
+      <button class="danger wide" id="endSession">End session</button>
+    </div>
+  </section>
+
+  <section class="group" aria-labelledby="acH">
+    <div class="head"><h2 id="acH">Auto-click in game</h2><span class="tag muted" id="acState">Off</span></div>
+    <p class="note" id="acMsg"></p>
+  </section>
+
+  <section class="group" aria-labelledby="limH">
+    <div class="head"><h2 id="limH">Your limits</h2><button id="editLimits" style="padding:3px 9px;font-size:12px">Edit…</button></div>
+    <div class="kv" id="limits" style="margin-top:0"></div>
+  </section>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const money = n => n == null || !Number.isFinite(Number(n)) ? '–' : (Number(n) < 0 ? '−' : '') + '₹' + Math.abs(Number(n)).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const RUNNING = ['starting', 'waiting', 'live', 'stale'];
+const CAP = {stopped: 'Stopped', starting: 'Opening…', waiting: 'Waiting for the game', live: 'Live', stale: 'No new rounds', error: 'Error'};
+let S = null, firstUrl = true;
+const act = (name, data) => window.desktop.side(name, data);
+const showMsg = (text, cls) => { $('acMsg').textContent = text; $('acMsg').className = 'note ' + (cls || ''); };
+const focused = el => document.activeElement === el;
+
+$('start').onclick = () => act('start', {url: $('url').value.trim()});
+$('stop').onclick = () => act('stop');
+$('show').onclick = () => act('show');
+$('startSession').onclick = () => act('sessionStart', {typedBalance: Number($('startBal').value) || null});
+$('endSession').onclick = () => act('sessionEnd');
+$('setBal').onclick = async () => { const r = await act('setBalance', {balance: $('manualBal').value}); if (r && r.ok) $('manualBal').value = ''; };
+$('editLimits').onclick = () => act('editLimits');
+function render() {
+  const on = !!S;
+  $('offline').classList.toggle('hidden', on);
+  $('ui').classList.toggle('hidden', !on);
+  if (!on) return;
+  const c = S.capture || {}, st = S.settings, running = RUNNING.includes(c.status);
+
+  // Game window
+  if ((firstUrl || c.gameUrl) && S.url && !focused($('url'))) { $('url').value = S.url; firstUrl = false; }
+  $('capState').textContent = CAP[c.status] || c.status || '';
+  $('capState').className = 'tag ' + (c.status === 'live' ? 'pos' : c.status === 'stale' || c.status === 'error' ? 'neg' : 'muted');
+  $('note').textContent = c.note || '';
+  $('roundId').textContent = c.round || '–';
+  $('gameBal').textContent = c.balance != null ? money(c.balance) : '–';
+  $('side').textContent = st && st.newestSide && st.newestSide !== 'auto' ? st.newestSide + ' (set)' : c.side ? c.side + ' (found)' : 'not known yet';
+  $('start').disabled = running;
+  $('stop').disabled = c.status === 'stopped' || !c.status;
+  $('show').disabled = !running;
+
+  // Session
+  const ses = S.session && S.session.active ? S.session : null;
+  $('noSession').classList.toggle('hidden', !!ses);
+  $('inSession').classList.toggle('hidden', !ses);
+  const liveBal = c.balance != null && c.balance > 0 && ['live', 'stale'].includes(c.status);
+  $('liveStart').classList.toggle('hidden', !liveBal);
+  $('liveStartV').textContent = liveBal ? money(c.balance) : '–';
+  $('startBalWrap').classList.toggle('hidden', liveBal);
+  $('manualBalRow').classList.toggle('hidden', liveBal);
+  $('sesTag').textContent = ses ? 'Active' : '';
+  $('sesTag').className = 'tag pos';
+  if (ses && st) {
+    const s2 = ses.status || {}, net = s2.net;
+    $('net').textContent = net == null ? '–' : (net > 0 ? '+' : '') + money(net);
+    $('net').className = 'big ' + (net > 0 ? 'pos' : net < 0 ? 'neg' : '');
+    $('lossBar').style.width = Math.min(100, (s2.lossUsed || 0) * 100) + '%';
+    $('lossLbl').textContent = `${money(Math.max(0, -(net || 0)))} of ${money(st.lossLimit)}`;
+    $('targetBar').style.width = Math.min(100, (s2.targetDone || 0) * 100) + '%';
+    $('targetLbl').textContent = st.profitTarget ? `${money(Math.max(0, net || 0))} of ${money(st.profitTarget)}` : 'none';
+    const mins = s2.minutes || 0;
+    $('timeBar').style.width = st.timeLimitMin ? Math.min(100, mins / st.timeLimitMin * 100) + '%' : '0%';
+    $('timeLbl').textContent = `${Math.floor(mins)} min${st.timeLimitMin ? ' of ' + st.timeLimitMin : ''}`;
+    $('sStart').textContent = money(ses.startBalance);
+    $('sBal').textContent = money(ses.balance) + (ses.balanceFrom === 'typed' ? ' (typed)' : '');
+    $('sRounds').textContent = S.sessionRounds || 0;
+    if (s2.reached) { $('sesTag').textContent = `${s2.reached === 'target' ? 'Profit target' : s2.reached === 'time' ? 'Time' : 'Stop-loss'} reached`; $('sesTag').className = 'tag warn'; }
+  }
+
+  // Auto-click
+  const ac = S.autoClick || {}, enabled = !!ac.enabled, waiting = !!(ac.waitingForPrediction && ac.pauseAfterLoss), receiptHold = !!ac.receiptHold;
+  $('acState').textContent = ac.unavailable ? 'Unavailable' : receiptHold ? 'Check My Bet' : waiting ? 'Paused after loss' : enabled ? 'Active' : ac.configured ? 'Starts with a new session' : 'Off';
+  $('acState').className = 'tag ' + (receiptHold || waiting ? 'warn' : enabled ? 'pos' : 'muted');
+  const a = ac.lastAction;
+  if (ac.unavailable) {
+    showMsg('This backend has no automated real-money order submission.', 'muted');
+  } else if (receiptHold) {
+    const reasons = {
+      'interrupted-submission': 'The app closed or restarted during a bet submission.',
+      'unconfirmed-submission': 'The game did not confirm the last bet.',
+      'unmatched-result': 'The monitor could not match the last confirmed bet to a result.',
+    };
+    const reason = reasons[ac.receiptHoldReason];
+    showMsg(`${reason ? reason + ' ' : ''}Check My Bet before turning Auto-click off and back on in Monitor settings.`, 'warn');
+  }
+  else if (waiting) showMsg(a?.error || 'Paused after a loss. Waiting for two prediction hits.', 'warn');
+  else if (enabled && a) {
+    const ago = Math.round((Date.now() - a.at) / 1000), when = ago < 60 ? `${ago}s ago` : `${Math.round(ago / 60)}m ago`;
+    if (a.ok && a.number != null && a.amount != null) { $('acMsg').textContent = `✓ Bet confirmed in My Bet: Player ${a.number}${a.detail && a.detail.detail ? ' at ' + a.detail.detail.odds : ''}, ₹${a.amount}. (${when})`; $('acMsg').className = 'note pos'; }
+    else if (a.error) { $('acMsg').textContent = `⚠ ${a.error} (${when})${a.detail && a.detail.seen ? `\nWhat the game page showed: ${a.detail.seen}` : ''}`; $('acMsg').className = 'note err'; }
+    else showMsg(a.note || '', 'muted');
+  } else showMsg('', 'muted');
+
+  // Limits
+  $('limits').innerHTML = st ? [
+    ['Budget', money(st.budget)], ['Stop-loss', money(st.lossLimit)],
+    ['Profit target', st.profitTarget ? money(st.profitTarget) : 'none'],
+    ['Time limit', st.timeLimitMin ? st.timeLimitMin + ' min' : 'none'],
+    ['Alarm sound', st.alarmSound ? 'on' : 'off'],
+    ['Auto-reconnect', st.autoReconnect !== false ? `on${c.reconnects ? ` · ${c.reconnects}×` : ''}` : 'off'],
+  ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('') : '<span>Not set yet</span><span></span>';
+}
+
+window.desktop.onState(state => { S = state; render(); });
+setInterval(() => S && render(), 1000); // keeps "Xs ago" and the session clock moving
+</script>
+</body></html>

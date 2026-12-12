@@ -1,0 +1,100 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Overview</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
+<link rel="stylesheet" href="native.css">
+<script src="native.js"></script>
+<style>
+body{margin:0}
+.wrap{max-width:none;padding:0 14px 8px}
+.pick-strip{display:grid;grid-template-columns:auto repeat(3,minmax(0,1fr)) auto;align-items:center;gap:10px;padding:8px 10px;margin:0 0 8px;min-height:66px;box-sizing:border-box}
+.pick-strip h2{font-size:13px;margin:0}
+.pick-strip .metric{padding-left:10px;border-left:1px solid var(--line);min-width:0}
+.pick-strip .metric div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick-strip .k,.pick-strip .s{color:var(--muted);font-size:11px}
+.pick-strip .v{font-size:14px;font-weight:700;line-height:1.2}
+.pick-strip button{padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:#18232e;color:var(--text);cursor:pointer;white-space:nowrap}
+.pick{display:inline-flex;align-items:center;gap:6px}
+.metric.pop{animation:pop .6s ease}
+@keyframes pop{0%{border-color:var(--accent);background:#1c3248}100%{border-color:var(--line);background:transparent}}
+@media (prefers-reduced-motion:reduce){.metric.pop{animation:none}}
+</style>
+</head>
+<body>
+<div class="off" id="offline">Not connected to the server.</div>
+<div class="wrap hidden" id="ui">
+
+  <section class="panel pick-strip" aria-labelledby="lcH">
+    <h2 id="lcH">Live pick check</h2>
+    <div class="metric"><div class="k">Next pick</div><div class="v" id="lcNext">–</div><div class="s" id="lcNextP"></div></div>
+    <div class="metric" id="lastTile"><div class="k">Last round</div><div class="v" id="lcLast">–</div><div class="s" id="lcLastRes"></div></div>
+    <div class="metric"><div class="k">Pick hit rate</div><div class="v" id="lcRate">–</div><div class="s" id="lcRateSub"></div></div>
+    <button id="roundsToggle" type="button" aria-expanded="false" aria-controls="roundsPanel">Latest rounds</button>
+  </section>
+
+  <section class="panel" id="roundsPanel" aria-labelledby="lrH" hidden>
+    <div class="ph"><h2 id="lrH">Latest rounds</h2><span class="meta" id="date"></span><span class="sp"></span><span class="meta">last 10 games · updates live</span></div>
+    <div class="pb" style="padding-bottom:0"><p class="sub" id="sum"></p></div>
+    <div class="scrollx"><table>
+      <thead><tr><th>Date &amp; time</th><th>Round</th><th>Winner</th><th>Auto pick</th><th>Hottest (20)</th><th>Repeat last</th><th>Pattern (2)</th><th>Always 11</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </section>
+</div>
+<script>
+const { esc, pct, ball, hit, when, PLAYERS } = N;
+const $ = id => document.getElementById(id);
+let lastTotal = null;
+$('roundsToggle').onclick = () => {
+  const expanded = $('roundsPanel').hidden;
+  $('roundsPanel').hidden = !expanded;
+  $('roundsToggle').textContent = expanded ? 'Hide rounds' : 'Latest rounds';
+  $('roundsToggle').setAttribute('aria-expanded', expanded);
+  window.desktop.expandOverview(expanded);
+};
+
+window.desktop.onState(s => {
+  $('offline').classList.toggle('hidden', !!s);
+  $('ui').classList.toggle('hidden', !s);
+  if (s) render(s);
+  else lastTotal = null;
+});
+
+function render(s) {
+  // Live pick check
+  const win = (s.odds && s.odds.win) || {}, values = s.values || [];
+  const best = PLAYERS.reduce((a, b) => (win[b] > win[a] ? b : a));
+  $('lcNext').textContent = `Player ${best}`;
+  $('lcNextP').textContent = win[best] ? `${pct(win[best])} true chance · fair odds ${(1 / win[best]).toFixed(2)}` : '';
+  const lastN = values[values.length - 1];
+  if (lastN != null) {
+    $('lcLast').textContent = `Player ${lastN} won`;
+    $('lcLastRes').innerHTML = lastN === best ? '<span class="pos">Pick hit</span>' : `<span class="neg">Pick missed</span>`;
+  }
+  const live = s.liveValues || [];
+  if (live.length) {
+    const hits = live.filter(v => v === best).length;
+    $('lcRate').textContent = pct(hits / live.length);
+    $('lcRateSub').textContent = `${hits} of ${live.length} rounds · true chance ${pct(win[best])}`;
+  } else { $('lcRate').textContent = '–'; $('lcRateSub').textContent = 'Waiting for results'; }
+  if (s.total !== lastTotal) {
+    if (lastTotal != null) { const t = $('lastTile'); t.classList.remove('pop'); void t.offsetWidth; t.classList.add('pop'); }
+    lastTotal = s.total;
+  }
+
+  // Latest rounds (predictions worked out by the server's game.js)
+  $('date').textContent = new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  const L = s.latest;
+  if (!L) { $('rows').innerHTML = '<tr><td colspan="8" class="muted">Working out the predictions…</td></tr>'; return; }
+  const t = { auto: 0, hot: 0, rep: 0, pat: 0, p11: 0 };
+  const cell = (g, real, k, extra = '') => { if (g === real) t[k]++; return `<td><span class="pick">${ball(g)}${extra}${hit(g === real)}</span></td>`; };
+  $('rows').innerHTML = L.map(r => {
+    if (r.n === 11) t.p11++;
+    return `<tr><td>${when(r.t)}</td><td>${esc(r.round || '–')}${r.gap ? ' <span class="muted" title="Rounds may be missing before this one">(after gap)</span>' : ''}</td><td>${ball(r.n)}</td>`
+      + cell(r.auto, r.n, 'auto', ` <small class="muted">${esc(r.autoMethod)}</small>`) + cell(r.hot, r.n, 'hot') + cell(r.rep, r.n, 'rep') + cell(r.pat, r.n, 'pat')
+      + `<td>${hit(r.n === 11)}</td></tr>`;
+  }).join('') || '<tr><td colspan="8" class="muted">Waiting for rounds.</td></tr>';
+  const n = L.length;
+  $('sum').textContent = n ? `Last ${n} rounds: Auto ${t.auto}/${n} · Hottest ${t.hot}/${n} · Repeat ${t.rep}/${n} · Pattern ${t.pat}/${n} · Always 11 ${t.p11}/${n}` : '';
+}
+</script>
+</body></html>

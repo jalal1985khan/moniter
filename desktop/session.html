@@ -1,0 +1,95 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Start session</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+:root{color-scheme:dark;--bg:#151c25;--line:#273241;--text:#e7ecf1;--muted:#8b98a7;--field:#0b1016;--accent:#5b9bff;--bad:#ef7b7a;--practice:#c9a3ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.45 -apple-system,system-ui,sans-serif;padding:20px}
+h1{font-size:17px;margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 14px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{display:block;font-size:12px;color:var(--muted)}
+label small{opacity:.8}
+input,select{width:100%;margin-top:4px;padding:7px 9px;border-radius:6px;border:1px solid var(--line);background:var(--field);color:var(--text);font:inherit}
+input:focus,select:focus{outline:2px solid var(--accent);outline-offset:0;border-color:transparent}
+input:disabled,select:disabled{opacity:.4}
+.check{display:flex;gap:8px;align-items:center;margin:16px 0 10px;color:var(--text);font-size:13px}
+.check input{width:auto;margin:0}
+.tag{font-size:10.5px;font-weight:700;letter-spacing:.05em;color:var(--practice);border:1px solid currentColor;border-radius:4px;padding:1px 5px;margin-left:4px}
+.note{color:var(--muted);font-size:12px;margin:8px 0 0}
+.err{color:var(--bad);min-height:20px;margin:10px 0 4px}
+.actions{display:flex;justify-content:flex-end;gap:8px}
+button{all:unset;cursor:default;padding:7px 16px;border-radius:7px;background:#273241;color:var(--text);font-weight:600}
+button.primary{background:var(--accent);color:#fff}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+</style></head>
+<body>
+<h1>Start session</h1>
+<p class="sub">Starting balance: <b id="bal">–</b></p>
+<form id="f">
+  <div class="grid">
+    <label>Budget (₹) <small>most you'll spend</small><input name="budget" type="number" min="1" step="any" required></label>
+    <label>Stop-loss (₹) <small>stop when down this much</small><input name="lossLimit" type="number" min="1" step="any" required></label>
+    <label>Profit target (₹) <small>0 = none</small><input name="profitTarget" type="number" min="0" step="any"></label>
+    <label>Time limit (min) <small>0 = none</small><input name="timeLimitMin" type="number" min="0" step="1"></label>
+  </div>
+  <label class="check"><input name="autoplay" type="checkbox" checked> <span><b>Start practice autoplay</b> with this session <span class="tag">PRETEND MONEY</span></span></label>
+  <div class="grid" id="auto">
+    <label>Prediction method<select name="method" id="method"></select></label>
+    <label>Stake per round (₹)<input name="stake" type="number" min="1" step="any"></label>
+    <label>Stake after a loss<select name="progression"><option value="flat">Same stake (flat)</option><option value="double">Double it (martingale)</option></select></label>
+    <label>Stop after rounds <small>0 = none</small><input name="maxRounds" type="number" min="0" step="1"></label>
+  </div>
+  <p class="note">Autoplay places pretend bets only, scored against the real results; nothing is sent to the game. Ending the session stops it.</p>
+  <p class="note" id="realAutoNote" hidden>Starting this session enables real Auto-click bets on eligible rounds using your Monitor settings.</p>
+  <p class="err" id="err" role="alert"></p>
+  <div class="actions"><button type="button" id="cancel">Cancel</button><button class="primary" type="submit">▶ Start session</button></div>
+</form>
+<script>
+const f = document.getElementById('f');
+const money = n => '₹' + Number(n).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const syncAuto = () => { for (const el of document.querySelectorAll('#auto input,#auto select')) el.disabled = !f.autoplay.checked; };
+window.desktop.sessionInit().then(d => {
+  document.getElementById('method').innerHTML = (d.methods || []).map(m => `<option>${m.replace(/[<&]/g, '')}</option>`).join('');
+  const st = d.settings || {}, pr = d.practice || {};
+  const realAutoNote = document.getElementById('realAutoNote');
+  const ac = d.autoClick || {};
+  if (d.backendSessions) {
+    f.autoplay.checked = false;
+    f.autoplay.disabled = true;
+    f.autoplay.closest('label').style.display = 'none';
+    document.getElementById('auto').style.display = 'none';
+  }
+  realAutoNote.hidden = st.autoClick !== true;
+  if (ac.receiptHold) {
+    realAutoNote.textContent = 'Auto-click will stay paused in this session. Check My Bet for the earlier wager before re-enabling Auto-click in Monitor settings.';
+  } else if (ac.pauseAfterLoss && ac.waitingForPrediction) {
+    realAutoNote.textContent = 'Auto-click is paused after a loss. The monitor is waiting for two prediction hits.';
+  }
+  if (d.backendSessions) {
+    realAutoNote.hidden = false;
+    realAutoNote.textContent = 'This session tracks its balance and limits on the backend.';
+  }
+  f.budget.value = st.budget || ''; f.lossLimit.value = st.lossLimit || '';
+  f.profitTarget.value = st.profitTarget || 0; f.timeLimitMin.value = st.timeLimitMin || 0;
+  f.method.value = pr.method || (d.methods || [])[0] || '';
+  f.stake.value = pr.stake || ''; f.progression.value = pr.progression || 'flat'; f.maxRounds.value = pr.maxRounds || 0;
+  document.getElementById('bal').textContent = d.balance > 0 ? money(d.balance) + (d.typed ? ' (typed)' : ' (live from the game)') : 'not read yet';
+  f.budget.focus();
+  syncAuto();
+}).catch(error => {
+  document.getElementById('err').textContent = error.message;
+  f.querySelector('[type=submit]').disabled = true;
+});
+f.autoplay.onchange = syncAuto;
+document.getElementById('cancel').onclick = () => window.close();
+document.addEventListener('keydown', e => { if (e.key === 'Escape') window.close(); });
+f.onsubmit = async e => {
+  e.preventDefault();
+  const data = Object.fromEntries(['budget', 'lossLimit', 'profitTarget', 'timeLimitMin', 'method', 'stake', 'progression', 'maxRounds'].map(k => [k, f[k].value]));
+  data.autoplay = f.autoplay.checked;
+  const r = await window.desktop.sessionSubmit(data);
+  if (!r.ok) document.getElementById('err').textContent = r.error;
+};
+</script>
+</body></html>

@@ -1,0 +1,55 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>V-32 Monitor</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+:root{color-scheme:dark}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e1319;color:#e7ecf1;font:15px/1.5 -apple-system,system-ui,sans-serif}
+.box{width:min(560px,90vw);padding:28px;border:1px solid #273241;border-radius:12px;background:#151c25}
+h1{font-size:20px;margin:0 0 8px}p{color:#b6c2ce;margin:0 0 20px;white-space:pre-wrap;word-break:break-word}
+button{border:0;border-radius:8px;padding:9px 18px;font:inherit;font-weight:600;cursor:pointer;margin-right:8px}
+button:disabled{opacity:.6;cursor:default}
+.primary{background:#5b9bff;color:#fff}.secondary{background:#273241;color:#e7ecf1}
+input{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid #273241;background:#0b1016;color:#e7ecf1;font:inherit;margin-bottom:12px}
+input:focus{outline:2px solid #5b9bff;outline-offset:1px}
+.err{color:#ef7b7a;min-height:22px;margin:-4px 0 10px;font-size:14px}
+.note{color:#93a1b0;font-size:13px;margin:14px 0 0}
+[hidden]{display:none!important}
+</style></head>
+<body><div class="box">
+  <h1 id="h">Not connected</h1>
+  <p id="msg"></p>
+  <form id="unlock" hidden>
+    <input type="password" id="pass" placeholder="SSH key passphrase" autocomplete="current-password" aria-label="SSH key passphrase">
+    <div class="err" id="perr" role="alert"></div>
+    <button class="primary" type="submit" id="ubtn">Unlock and connect</button>
+    <button class="secondary" type="button" id="settings2">Server settings…</button>
+    <div class="note">Saved in your Mac's keychain, so you only enter it once.</div>
+  </form>
+  <div id="actions">
+    <button class="primary" id="retry">Try again</button>
+    <button class="secondary" id="settings">Server settings…</button>
+  </div>
+</div>
+<script>
+const q = new URLSearchParams(location.search);
+document.getElementById('msg').textContent = q.get('message') || 'The dashboard could not be reached.';
+document.getElementById('retry').onclick = () => window.desktop.retry();
+document.getElementById('settings').onclick = document.getElementById('settings2').onclick = () => window.desktop.settings();
+if (q.get('need') === 'passphrase') {
+  document.getElementById('h').textContent = 'Unlock your SSH key';
+  document.getElementById('unlock').hidden = false;
+  document.getElementById('actions').hidden = true;
+  const pass = document.getElementById('pass');
+  pass.focus();
+  document.getElementById('unlock').onsubmit = async e => {
+    e.preventDefault();
+    const btn = document.getElementById('ubtn'), err = document.getElementById('perr');
+    if (!pass.value) { err.textContent = 'Enter the passphrase.'; return; }
+    btn.disabled = true; btn.textContent = 'Unlocking…'; err.textContent = '';
+    const r = await window.desktop.unlock(pass.value);
+    pass.value = '';
+    if (!r.ok) { err.textContent = r.error; btn.disabled = false; btn.textContent = 'Unlock and connect'; pass.focus(); }
+  };
+}
+</script>
+</body></html>

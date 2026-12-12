@@ -154,6 +154,8 @@ async function listenLocal() {
   }
   localMonitor = createMonitor({
     port: 0, dataDir: path.join(dir, 'monitor-data'), apiKey,
+    // Never fall back to the standalone dashboard's betting logic, even offline.
+    backendPlay: request => backendRequest('/v1/auto-click/decision', request),
     embedded: {
       async open(url) {
         const loading = game.open(url);
@@ -497,15 +499,19 @@ const beeps = n => { for (let i = 0; i < n; i++) setTimeout(() => shell.beep(), 
 let alarmKey = '', alarmBeep = null;
 function handleAlarm(st) {
   const ses = st.session, a = ses && ses.alarm, on = !!(a && !a.acknowledged);
-  const key = a ? `${a.kind}${a.at}${a.acknowledged}` : '';
+  const key = a ? `${a.kind}${a.target2x ? ':2x' : ''}${a.at}${a.acknowledged}` : '';
   if (key === alarmKey) return;
   alarmKey = key;
   clearInterval(alarmBeep); alarmBeep = null;
   if (!on) return;
   const net = a.net != null ? a.net : ses.status && ses.status.net;
+  const targetMsg = a.target2x
+    ? ['2x bankroll target reached.', `You are up ${money(net)} and reached at least 2x your starting balance. Time to stop and keep it.`]
+    : ['Profit target reached.', `You are up ${money(net)}. This is your planned point to stop and keep it.`];
   const [title, detail] = {
     loss: ['Stop-loss reached. Stop playing now.', `You were down ${money(net != null ? -net : null)} when it was reached. Turn off any Auto Play in the game and walk away.`],
-    target: ['Profit target reached.', `You are up ${money(net)}. This is your planned point to stop and keep it.`],
+    target: targetMsg,
+    target2x: targetMsg,
     time: ['Time limit reached.', `You have played ${Math.round(a.minutes || 0)} minutes. Time to stop.`],
   }[a.kind] || ['Limit reached', ''];
   notify(title, detail);
@@ -513,7 +519,14 @@ function handleAlarm(st) {
   if (!win) return;
   showWindow();
   dialog.showMessageBox(win, { type: 'warning', message: title, detail, buttons: ['End session', 'Keep playing'], defaultId: 0, cancelId: 1 })
-    .then(r => { clearInterval(alarmBeep); alarmBeep = null; return post('/api/alarm/ack', { endSession: r.response === 0 }); })
+    .then(async r => {
+      clearInterval(alarmBeep); alarmBeep = null;
+      if (r.response === 0 && backendSessions && remoteSession) {
+        await backendRequest('/v1/session/end', { id: remoteSession.id }).catch(() => {});
+        setRemoteSession(null);
+      }
+      return post('/api/alarm/ack', { endSession: r.response === 0 });
+    })
     .catch(() => {});
 }
 
@@ -633,6 +646,7 @@ async function sideAct(name, data = {}) {
           if (!remoteSession) throw new Error('There is no active backend session.');
           await backendRequest('/v1/session/end', { id: remoteSession.id });
           setRemoteSession(null);
+          await post('/api/session/end', { reason: 'ended' }).catch(() => {});
           return { ok: true };
         }
         await post('/api/session/end', { reason: 'ended' }); return { ok: true };
@@ -643,6 +657,11 @@ async function sideAct(name, data = {}) {
             id: remoteSession.id, balance: Number(data.balance), sequence: Date.now(),
           });
           setRemoteSession(session);
+          if (session && !session.ended_at) {
+            await post('/api/session/balance', { balance: Number(data.balance) }).catch(() => {});
+          } else {
+            await post('/api/session/end', { reason: session?.end_reason || 'ended' }).catch(() => {});
+          }
           return { ok: true };
         }
         await post('/api/session/balance', { balance: data.balance }); return { ok: true };
@@ -702,6 +721,13 @@ async function reportBrowserObservation(snapshot, frame) {
       deviceId: captureDeviceId(), observedAt, snapshot, captureId,
       attributeRounds: backendAttribution,
     });
+    if (result.accepted && captureId === backendCaptureId && remoteSession) {
+      const sessionId = remoteSession.id;
+      void localMonitor?.playObservation({
+        deviceId: captureDeviceId(), observedAt, round: snapshot.round, sessionId,
+        resultGap: !!result.state?.capture?.resultGapPending,
+      }, () => remoteSession?.id === sessionId && captureId === backendCaptureId);
+    }
     if (backendAttribution && captureId === backendCaptureId && result.state) {
       backendCaptureState = result.state;
       if (lastState) setStatus(summarize({ ...lastState, ...backendCaptureState }));
@@ -738,6 +764,33 @@ function setRemoteSession(session) {
   sendNative('charts');
 }
 
+async function syncLocalSession(remote, fallbackStartBalance = null, fallbackLimits = null) {
+  if (!backendSessions || !localMonitor) return;
+  const localSession = localMonitor.state()?.session;
+  if (!remote || remote.ended_at) {
+    if (localSession?.active) {
+      await post('/api/session/end', { reason: remote?.end_reason || 'ended' }).catch(() => {});
+    }
+    return;
+  }
+  const startBalance = Number(remote.start_balance ?? remote.startBalance ?? fallbackStartBalance);
+  if (localSession?.active && localSession.remoteId !== remote.id) {
+    await post('/api/session/end', { reason: 'replaced' });
+  }
+  if (!localSession?.active || localSession.remoteId !== remote.id) {
+    if (!Number.isFinite(startBalance) || startBalance < 0) return;
+    const { settings: baseSettings } = await backendRequest('/v1/settings');
+    if (remoteSession?.id !== remote.id) return;
+    const limits = (remote.limits && typeof remote.limits === 'object') ? remote.limits : (fallbackLimits || {});
+    await post('/api/settings', { ...baseSettings, ...limits, syncOnly: true });
+    await post('/api/session/start', { startBalance, remoteId: remote.id });
+  }
+  const bal = Number(remote.balance);
+  if (Number.isFinite(bal) && bal >= 0 && localMonitor.state()?.session?.balance !== bal) {
+    await post('/api/session/balance', { balance: bal }).catch(() => {});
+  }
+}
+
 async function refreshBackendSession() {
   if (sessionPollBusy) return;
   sessionPollBusy = true;
@@ -752,7 +805,10 @@ async function refreshBackendSession() {
         id: session.id, balance: capture.balance, sequence: capture.lastSnapshotAt,
       }));
     }
-    if (revision === remoteSessionRevision) setRemoteSession(session);
+    if (revision === remoteSessionRevision) {
+      setRemoteSession(session);
+      await syncLocalSession(session);
+    }
     const history = await backendRequest('/v1/session/history');
     remotePastSessions = history.sessions;
     sendNative('charts');
@@ -784,7 +840,7 @@ ipcMain.handle('session:init', async () => {
   const st = lastState || {}, c = (backendAttribution ? backendCaptureState : st)?.capture || {};
   const live = c.balance > 0 && ['live', 'stale'].includes(c.status);
   const limits = await backendSessionLimits();
-  const preferences = backendAttribution ? (await backendRequest('/v1/settings')).settings : st.settings;
+  const preferences = backendSessions ? (await backendRequest('/v1/settings')).settings : st.settings;
   return { settings: limits ? { ...preferences, ...limits } : preferences, backendSessions, autoClick: st.autoClick, practice: st.practice, methods: st.practiceMethods || [], balance: live ? c.balance : sessionTyped, typed: !live };
 });
 
@@ -796,11 +852,15 @@ ipcMain.handle('session:submit', async (_e, d) => {
   const startBal = liveBal ? c.balance : sessionTyped;
   try {
     if (backendSessions) {
-      await backendSessionLimits(d);
+      const limits = await backendSessionLimits(d);
       pendingRemoteStart ||= { id: randomUUID(), startBalance: startBal };
       const { session } = await backendRequest('/v1/session/start', pendingRemoteStart);
+      pendingRemoteStart = null;
       setRemoteSession(session);
-      await post('/api/session/start', liveBal ? {} : { startBalance: sessionTyped }).catch(() => {});
+      if (localMonitor?.state()?.session?.active) {
+        await post('/api/session/end', { reason: 'replaced' }).catch(() => {});
+      }
+      await syncLocalSession(session, startBal, limits || Object.fromEntries(sessionLimitFields.map(key => [key, Number(d[key] ?? 0)])));
       if (sessionWin) sessionWin.close();
       return { ok: true };
     }
@@ -834,10 +894,9 @@ function openMonitor() {
 }
 
 ipcMain.handle('monitor:init', async () => {
-  if (backendAttribution) {
-    const remote = (await backendRequest('/v1/settings')).settings || {};
-    const local = lastState?.settings || {};
-    return { ...remote, autoClick: !!local.autoClick, autoClickNumber: local.autoClickNumber ?? remote.autoClickNumber, autoClickAmount: local.autoClickAmount ?? remote.autoClickAmount, autoClickPauseAfterLoss: local.autoClickPauseAfterLoss ?? remote.autoClickPauseAfterLoss, autoClickSmartStreak: local.autoClickSmartStreak ?? remote.autoClickSmartStreak, autoClickSmartStreakTrigger: local.autoClickSmartStreakTrigger ?? remote.autoClickSmartStreakTrigger, autoClickSmartStreakMult: local.autoClickSmartStreakMult ?? remote.autoClickSmartStreakMult, backendAttribution: true };
+  if (backendSessions) {
+    const { settings } = await backendRequest('/v1/settings');
+    return { ...settings, backendAttribution };
   }
   const settings = lastState?.settings || null;
   const limits = await backendSessionLimits();
@@ -847,7 +906,7 @@ ipcMain.handle('monitor:save', async (_e, d) => {
   const was = !!(lastState && lastState.settings && lastState.settings.autoClick);
   // Turning auto-click on places real bets, so it gets the same native confirmation as the sidebar.
   if (d.autoClick && !was && !await confirmBox('Enable Auto-click for new sessions?', `Starting a new session allows Auto-click to place real bets on ${pickLabel(d.autoClickNumber)} at ₹${Number(d.autoClickAmount)} per eligible round.`, 'Turn on')) return { ok: false };
-  if (backendAttribution) {
+  if (backendSessions) {
     try {
       const limits = Object.fromEntries(sessionLimitFields.map(key => [key, Number(d[key] ?? 0)]));
       await backendRequest('/v1/settings', { ...d, ...limits });

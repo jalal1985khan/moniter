@@ -8,6 +8,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const V32 = require('./lib/game');
 const Clicker = require('./lib/clicker');
+const { evaluateBankrollLimits, decideAutoBet } = require('./lib/edge');
 
 // True chances counted exactly over every possible deal. Half the 32 cards are odd (7, 9, J, K),
 // so each player's first total is odd exactly half the time.
@@ -73,11 +74,13 @@ function createMonitor({
   odds = exactOdds(),
   autoClickRandom = Math.random,
   observationState = null,
+  decideAutoClick = null,
+  backendPlay = null,
 } = {}) {
   let settings = store.loadSettings();
   let rounds = store.loadRounds();
   let session = store.loadSession();
-  let desktopAutoClickSession = null;
+  let desktopAutoClickSession = backendPlay && session?.remoteId && session.settings?.autoClick ? session : null;
   const autoClickEnabled = () => !!settings?.autoClick &&
     (!embedded || (!!session?.active && desktopAutoClickSession === session));
   let practice = store.loadPractice();
@@ -185,10 +188,11 @@ function createMonitor({
       store.saveSettings(settings);
     }
   }
-  function trackBetResult(result, number, amount, afterRoundCount, marketRound) {
+  function trackBetResult(result, number, amount, afterRoundCount, marketRound, side = 'back', observedAt = Date.now()) {
+    const betSide = side === 'lay' ? 'lay' : 'back';
     if (result.ok && rounds.length === afterRoundCount) {
-      pendingConfirmedBets.push({number: Number(number), amount: Number(amount), afterRoundCount,
-        ...(usesRidersCard32() ? { marketRound: marketRound ?? null } : {})});
+      pendingConfirmedBets.push({number: Number(number), amount: Number(amount), side: betSide, afterRoundCount,
+        ...(backendPlay ? { marketRound, observedAt } : usesRidersCard32() ? { marketRound: marketRound ?? null } : {})});
     } else if (result.unconfirmed || result.ok) {
       holdBetForReview(result.ok ? 'unmatched-result' : 'unconfirmed-submission');
     }
@@ -210,9 +214,10 @@ function createMonitor({
         const bet = pendingConfirmedBets[j];
         if (roundIndex < bet.afterRoundCount) continue;
         pendingConfirmedBets.splice(j, 1);
+        const betSide = bet.side === 'lay' ? 'lay' : 'back';
         const requiresMarketId = Object.hasOwn(bet, 'marketRound') || usesRidersCard32();
         if (row.gap || (requiresMarketId && (!bet.marketRound || row.quote?.round !== bet.marketRound))) unknown = true;
-        else if (row.n !== bet.number) lost = true;
+        else if (betSide === 'lay' ? row.n === bet.number : row.n !== bet.number) lost = true;
       }
       if (unknown) {
         holdBetForReview('unmatched-result');
@@ -259,12 +264,38 @@ function createMonitor({
 
   // ---------------------------------------------------------------- session and limits
   function saveSession() { store.saveSession(session); }
+  function raiseLimitAlarm(reached, reason = null) {
+    if (!session || !session.active || !reached) return;
+    const isTarget2x = reached === 'target2x';
+    const kind = isTarget2x ? 'target' : reached;
+    if (!['loss', 'target', 'time'].includes(kind)) return;
+    const st = V32.sessionStatus(settings || {}, session);
+    if (!session.alarm || session.alarm.kind !== kind || (isTarget2x && !session.alarm.target2x)) {
+      session.alarm = {
+        kind,
+        ...(isTarget2x ? { target2x: true } : {}),
+        ...(reason ? { reason } : {}),
+        at: Date.now(),
+        acknowledged: false,
+        net: st ? st.net : (session.balance != null && session.startBalance != null ? session.balance - session.startBalance : null),
+        minutes: st ? st.minutes : (session.startedAt ? (Date.now() - session.startedAt) / 60000 : 0),
+      };
+      saveSession();
+    }
+  }
   function checkLimits() {
+    if (backendPlay) return;
     if (!session || !session.active || !settings) return;
     const st = V32.sessionStatus(settings, session);
-    if (st && st.reached && (!session.alarm || session.alarm.kind !== st.reached)) {
-      session.alarm = { kind: st.reached, at: Date.now(), acknowledged: false, net: st.net, minutes: st.minutes };
-      saveSession();
+    if (st && st.reached) {
+      raiseLimitAlarm(st.reached);
+      return;
+    }
+    const bal = session.balance ?? capture.balance;
+    if (Number.isFinite(session.startBalance) && session.startBalance > 0 &&
+        Number.isFinite(bal) && bal >= session.startBalance * 2) {
+      raiseLimitAlarm('target2x', '2x bankroll target reached.');
+      if (embedded) desktopAutoClickSession = null;
     }
   }
   const limitTimer = setInterval(() => { if (session && session.active) { checkLimits(); broadcast(); } }, 5000);
@@ -278,6 +309,7 @@ function createMonitor({
     if (startBalance == null) return { ok: false, error: 'Your balance could not be read from the game yet. Type it in to start.' };
     const t0 = Date.now();
     session = { active: true, startedAt: t0, startBalance, balance: startBalance, balanceFrom: typed != null ? 'typed' : 'game', alarm: null, settings: { ...settings }, balances: [{ t: t0, b: startBalance }] };
+    if (backendPlay) session.remoteId = body.remoteId;
     if (embedded) {
       desktopAutoClickSession = settings.autoClick ? session : null;
       timedRound = null;
@@ -306,6 +338,7 @@ function createMonitor({
     };
     store.addFinishedSession(done);
     session = null;
+    if (embedded) desktopAutoClickSession = null;
     // Practice autoplay runs with the session: ending the session stops it.
     if (practice && practice.active) { practice = { ...practice, active: false, stopped: 'session', stoppedAt: Date.now() }; store.savePractice(practice); }
     store.saveSession(null);
@@ -476,7 +509,7 @@ function createMonitor({
         quotedMarketClosedAt = null;
         nextMarketRound = null;
         openPriceWithoutClock = false;
-        settleConfirmedBets(rows);
+        if (!backendPlay) settleConfirmedBets(rows);
         // Practice autoplay settles its pretend bet on each new result, in order.
         if (practice && practice.active) {
           let hist = rounds.map(x => x.n);
@@ -734,7 +767,7 @@ function createMonitor({
   }
 
   // ---------------------------------------------------------------- in-game number and amount clicker
-  async function clickGameNumberAndAmount(number, amount, side = 'back', submissionTimeLeft, expectedRound, minimumOdds) {
+  async function clickGameNumberAndAmount(number, amount, side = 'back', submissionTimeLeft, expectedRound, minimumOdds = null, maximumOdds = null, cutoff = 5) {
     const page = embedded?.page() || gamePage || castPage || context?.pages()[0];
     if (!page || stopping) return { ok: false, error: 'The game window is not open. Start capture first.' };
     if (clickInProgress) return { ok: false, error: 'A game action is already in progress.' };
@@ -743,7 +776,7 @@ function createMonitor({
       const targetFrame = await Clicker.findGameFrame(page, gameFrame);
       if (!targetFrame) return { ok: false, error: 'The game frame could not be found in the browser window.' };
       return await Clicker.executeClick(targetFrame, number, amount, {
-        odds: tableOdds, side, submissionTimeLeft, expectedRound, minimumOdds,
+        odds: tableOdds, side, submissionTimeLeft, expectedRound, minimumOdds, maximumOdds, cutoff,
         beforeSubmit() {
           betTracking.submitting = true;
           store.saveBetTracking(betTracking);
@@ -790,25 +823,144 @@ function createMonitor({
     return { number: num, amount: amt };
   }
 
-  function betSubmissionWindow(roundKey, minimumOdds, automated, stake) {
+  function betSubmissionWindow(roundKey, minimumOdds, automated, stake, options = {}) {
+    const {
+      number = null,
+      side = 'back',
+      maximumOdds = null,
+      paperQuoteRequired = false,
+    } = options || {};
+    const effectiveMinOdds = options?.minimumOdds !== undefined ? options.minimumOdds : minimumOdds;
+    const isLay = side === 'lay';
     const generation = captureGeneration;
     const startedSession = session;
     return () => {
       if (generation !== captureGeneration || stopping ||
           (automated && (!autoClickEnabled() || (embedded && startedSession !== session))) ||
           capture.status !== 'live' || pendingGapReason || capture.resultGapPending || capture.round !== roundKey || market?.round !== roundKey) return 0;
-      if (minimumOdds && (currentPaperQuote()?.round !== roundKey ||
-          (roundQuote.paper.commissionPct ?? null) !== (settings?.historyCommissionPct ?? null))) return 0;
+      if (paperQuoteRequired && (currentPaperQuote()?.round !== roundKey ||
+          (roundQuote.paper?.commissionPct ?? null) !== (settings?.historyCommissionPct ?? null))) return 0;
+      const num = number != null ? Number(number) : null;
+      if (num != null) {
+        if (isLay) {
+          if (maximumOdds != null && !(tableOdds?.lay?.[num] <= maximumOdds)) return 0;
+        } else if (effectiveMinOdds != null && !(tableOdds?.back?.[num] >= effectiveMinOdds)) {
+          return 0;
+        }
+      }
       if (settings?.autoClickReceiptHold || (settings?.autoClickPauseAfterLoss && autoClickWaitingForPrediction)) return 0;
       if (session?.active && V32.sessionStatus(settings, session)?.reached) return 0;
-      if (automated && !V32.fitsSessionLossLimit(settings, session, capture.balance, stake)) return 0;
+      if (automated) {
+        const liveOdds = num != null ? (isLay ? tableOdds?.lay?.[num] : tableOdds?.back?.[num]) : null;
+        const limit = evaluateBankrollLimits({
+          settings,
+          session,
+          balance: capture.balance,
+          stake,
+          side,
+          odds: liveOdds,
+        });
+        if (!limit.allowed) return 0;
+      }
       const age = Date.now() - market.at;
-      if (age > 1750 || market.remaining <= 2) return 0;
-      return Math.max(0, (market.remaining - 2) * 1000 - age);
+      if (age > 1750 || market.remaining <= 5) return 0;
+      return Math.max(0, (market.remaining - 5) * 1000 - age);
     };
   }
 
+  async function executePlay({ num, amt, side, submissionTimeLeft, roundKey, minimumOdds, maximumOdds,
+    generation, betSession, afterRoundCount, cutoff, observedAt }) {
+    const res = await clickGameNumberAndAmount(num, amt, side, submissionTimeLeft, roundKey, minimumOdds, maximumOdds, cutoff);
+    trackBetResult(res, num, amt, afterRoundCount, roundKey, side, observedAt);
+    if (res.ok && res.verified && generation === captureGeneration && (!embedded || session === betSession)) {
+      lastConfirmedAutoBet = side === 'lay'
+        ? { number: num, amount: amt, round: roundKey, side: 'lay' }
+        : { number: num, amount: amt, round: roundKey };
+    }
+    lastAutoClickAction = {
+      at: Date.now(),
+      round: roundKey,
+      number: num,
+      amount: amt,
+      ...(side === 'lay' ? { side: 'lay' } : {}),
+      ok: res.ok,
+      error: settings?.autoClickReceiptHold ? receiptHoldMessage : res.ok ? null : res.error,
+      detail: res,
+    };
+    if (res.ok && !settings?.autoClickReceiptHold) {
+      setCapture({ note: `Auto-click confirmed in My Bet: Player ${num} (${side === 'lay' ? 'Lay' : 'Back'}), ₹${amt}, game round ${roundKey}.` });
+    }
+  }
+
+  // Called only after the observation endpoint acknowledges this device's snapshot.
+  // The desktop checks response identity and cancels stale work, never selecting a bet.
+  async function playObservation(observation, isCurrent = () => true) {
+    const roundKey = observation.round;
+    if (!backendPlay || !embedded?.page() || autoClicking || clickInProgress ||
+        !roundKey || lastAutoClickRound === roundKey || !session?.active || !settings) return;
+    const generation = captureGeneration, betSession = session, config = settings;
+    const afterRoundCount = rounds.length;
+    const current = () => isCurrent() && generation === captureGeneration && !stopping &&
+      session === betSession && (!session.remoteId || session.remoteId === observation.sessionId) &&
+      settings === config && capture.round === roundKey &&
+      rounds.length === afterRoundCount;
+    if (!current()) return;
+    autoClicking = true;
+    try {
+      const decision = await backendPlay({
+        ...observation, execute: true, sessionArmed: desktopAutoClickSession === session,
+        receiptHold: !!settings.autoClickReceiptHold,
+        receipt: pendingConfirmedBets[0],
+        pendingBet: pendingConfirmedBets.length > 1,
+        lossAt: betTracking.lossAt,
+        waitingForPrediction: autoClickWaitingForPrediction && betTracking.lossAt == null,
+        resultGap: !!(observation.resultGap || pendingGapReason || capture.resultGapPending),
+      });
+      if (!current()) return;
+      if (decision?.reviewReceipt) {
+        holdBetForReview('unmatched-result');
+        pendingConfirmedBets.shift();
+        store.saveBetTracking(betTracking);
+        lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, error: receiptHoldMessage };
+        return;
+      }
+      const settled = decision?.settledRound && decision.settledRound === pendingConfirmedBets[0]?.marketRound;
+      if (settled) pendingConfirmedBets.shift();
+      if (decision && Object.hasOwn(decision, 'lossAt') && decision.lossAt !== betTracking.lossAt) {
+        betTracking.lossAt = decision.lossAt;
+        store.saveBetTracking(betTracking);
+        setAutoClickWaitingForPrediction(decision.lossAt != null);
+      } else if (settled) store.saveBetTracking(betTracking);
+      if (decision?.shouldBet !== true) {
+        if (decision?.stopReason) raiseLimitAlarm(decision.stopReason, decision.reason);
+        lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false,
+          stopReason: decision?.stopReason, error: decision?.reason || 'Backend decision unavailable.' };
+        return;
+      }
+      const { number: num, amount: amt, side, minimumOdds, maximumOdds, expiresAt, cutoff } = decision;
+      const price = side === 'lay' ? maximumOdds : minimumOdds;
+      if (pendingConfirmedBets.length || decision.claimed !== true || decision.round !== roundKey || decision.sessionId !== observation.sessionId ||
+          decision.observedAt !== observation.observedAt || !Number.isFinite(expiresAt) ||
+          !Number.isInteger(cutoff) || cutoff < 0 || !V32.isPlayer(num) || !Number.isFinite(amt) ||
+          amt <= 0 || !['back', 'lay'].includes(side) || !Number.isFinite(price) || price <= 1) {
+        throw new Error('Invalid or mismatched backend decision.');
+      }
+      const submissionTimeLeft = () => current() && market?.round === roundKey &&
+        !settings.autoClickReceiptHold ? Math.max(0, expiresAt - Date.now()) : 0;
+      if (!submissionTimeLeft()) throw new Error('Backend decision expired or market changed.');
+      lastAutoClickRound = roundKey;
+      await executePlay({ num, amt, side, submissionTimeLeft, roundKey, minimumOdds, maximumOdds,
+        generation, betSession, afterRoundCount, cutoff, observedAt: observation.observedAt });
+    } catch (error) {
+      lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, error: error.message };
+    } finally {
+      autoClicking = false;
+      broadcast();
+    }
+  }
+
   async function checkAndTriggerAutoClick() {
+    if (backendPlay) return;
     if (!autoClickEnabled() || (!context && !embedded?.page()) || stopping) return;
 
     if (settings.autoClickReceiptHold || ((settings.autoClickPauseAfterLoss || usesRidersCard32()) && pendingConfirmedBets.length)) return;
@@ -838,10 +990,12 @@ function createMonitor({
     if (session && session.active) {
       const st = V32.sessionStatus(settings, session);
       if (st && st.reached) {
+        raiseLimitAlarm(st.reached);
         lastAutoClickAction = {
           at: now,
           round: roundKey,
           ok: false,
+          stopReason: st.reached,
           error: `Auto-click paused: session ${st.reached} limit reached.`,
         };
         broadcast();
@@ -849,113 +1003,194 @@ function createMonitor({
       }
     }
 
-    let targetNumber = settings.autoClickNumber, targetAmount = settings.autoClickAmount;
-    let minimumOdds;
-    if (!targetNumber || targetNumber === 'auto') {
-      const historyBet = chooseHistoryBet();
-      if (historyBet.error) {
-        lastAutoClickRound = roundKey;
-        lastAutoClickAction = {
-          at: now, round: roundKey, ok: false,
-          error: historyBet.error,
-        };
-        broadcast();
-        return;
+    const baseLimit = evaluateBankrollLimits({
+      settings,
+      session,
+      balance: capture.balance,
+      stake: settings.autoClickAmount,
+      now,
+    });
+    if (!baseLimit.allowed) {
+      if (baseLimit.reached) {
+        raiseLimitAlarm(baseLimit.reached, baseLimit.reason);
+        if (embedded && baseLimit.reached === 'target2x') desktopAutoClickSession = null;
       }
-      targetNumber = historyBet.number;
-      minimumOdds = historyBet.minimumOdds;
-    } else if (targetNumber === 'prediction') {
-      const predictionBet = choosePredictionBet();
-      if (predictionBet.error) {
-        lastAutoClickRound = roundKey;
-        lastAutoClickAction = { at: now, round: roundKey, ok: false, error: predictionBet.error };
-        broadcast();
-        return;
-      }
-      targetNumber = predictionBet.number;
-    } else if (settings.autoClickSmartStreak) {
-      const step = V32.smartStreakStep(rounds.map(x => x.n), settings.autoClickAmount, {
-        trigger: settings.autoClickSmartStreakTrigger,
-        mult: settings.autoClickSmartStreakMult,
-      });
-      if (step && step.action === 'wait') {
-        lastAutoClickAction = { at: now, round: roundKey, ok: false, error: step.reason };
-        broadcast();
-        return;
-      }
-      if (step && step.action === 'bet') {
-        targetNumber = step.number;
-        targetAmount = step.amount;
-      }
-    }
-
-    const pick = chooseClick(targetNumber, targetAmount);
-    if (pick.error) {
-      lastAutoClickAction = { at: now, round: roundKey, ok: false, error: `Auto-click paused: ${pick.error}` };
-      broadcast();
-      return;
-    }
-    const num = pick.number, amt = pick.amount;
-
-    if (!V32.fitsSessionLossLimit(settings, session, capture.balance, amt)) {
-      lastAutoClickAction = {
-        at: now, round: roundKey, number: num, amount: amt, ok: false,
-        error: 'Auto-click paused: the balance is unavailable or this stake exceeds the remaining session limit.',
-      };
-      broadcast();
-      return;
-    }
-
-    if (capture.balance != null && capture.balance > 0 && capture.balance < amt) {
       lastAutoClickAction = {
         at: now,
         round: roundKey,
-        number: num,
-        amount: amt,
         ok: false,
-        error: `Auto-click paused: game balance (₹${capture.balance}) is lower than stake (₹${amt}).`,
+        ...(baseLimit.reached ? { stopReason: baseLimit.reached } : {}),
+        error: baseLimit.reason,
       };
       broadcast();
       return;
     }
 
-    lastAutoClickRound = roundKey;
     autoClicking = true;
     const generation = captureGeneration;
     const betSession = session;
     const afterRoundCount = rounds.length;
-    const submissionTimeLeft = betSubmissionWindow(roundKey, minimumOdds, true, amt);
     try {
-      const res = await clickGameNumberAndAmount(num, amt, 'back', submissionTimeLeft, roundKey, minimumOdds);
-      trackBetResult(res, num, amt, afterRoundCount, roundKey);
-      if (res.ok && res.verified && generation === captureGeneration && (!embedded || session === betSession)) {
-        lastConfirmedAutoBet = { number: num, amount: amt, round: roundKey };
+      let num, amt, side = 'back', minimumOdds = null, maximumOdds = null;
+      if (typeof decideAutoClick === 'function') {
+        const decision = await decideAutoClick({
+          remaining: market.remaining,
+          back: tableOdds?.back || null,
+          lay: tableOdds?.lay || null,
+          balance: capture.balance,
+          settings,
+          session,
+        });
+        if (generation !== captureGeneration || stopping || !autoClickEnabled() ||
+            (embedded && session !== betSession) || capture.round !== roundKey ||
+            capture.status !== 'live' || pendingGapReason || capture.resultGapPending ||
+            market?.round !== roundKey || market.remaining <= 5 ||
+            Date.now() - market.at > 1750 || lastAutoClickRound === roundKey) {
+          return;
+        }
+        if (!decision || !decision.shouldBet) {
+          lastAutoClickRound = roundKey;
+          if (decision?.stopReason) {
+            raiseLimitAlarm(decision.stopReason, decision.reason);
+            if (embedded && decision.stopReason === 'target2x') desktopAutoClickSession = null;
+          }
+          lastAutoClickAction = {
+            at: Date.now(),
+            round: roundKey,
+            ok: false,
+            ...(decision?.stopReason ? { stopReason: decision.stopReason } : {}),
+            error: decision?.reason || 'No eligible bet for this round.',
+          };
+          return;
+        }
+        num = Number(decision.number);
+        amt = Number(decision.amount ?? settings.autoClickAmount);
+        side = decision.side === 'lay' ? 'lay' : 'back';
+        minimumOdds = decision.minimumOdds ?? null;
+        maximumOdds = decision.maximumOdds ?? null;
+      } else {
+        let targetNumber = settings.autoClickNumber, targetAmount = settings.autoClickAmount;
+        if (!targetNumber || targetNumber === 'auto') {
+          const localDecision = decideAutoBet({
+            settings,
+            session,
+            balance: capture.balance,
+            remaining: market.remaining,
+            rounds: rounds.filter(row => !row.syncId),
+            back: tableOdds?.back || null,
+            lay: tableOdds?.lay || null,
+            commissionPct: settings?.historyCommissionPct ?? null,
+          });
+          if (!localDecision.shouldBet) {
+            lastAutoClickRound = roundKey;
+            if (localDecision.stopReason) {
+              raiseLimitAlarm(localDecision.stopReason, localDecision.reason);
+              if (embedded && localDecision.stopReason === 'target2x') desktopAutoClickSession = null;
+            }
+            const rawReason = localDecision.reason || 'No eligible bet for this round.';
+            const error = localDecision.stopReason || /Collecting|History-based|break-even|100% exchange fee leaves no profit/i.test(rawReason)
+              ? rawReason
+              : `History-based bet skipped: ${rawReason}`;
+            lastAutoClickAction = {
+              at: Date.now(),
+              round: roundKey,
+              ok: false,
+              ...(localDecision.stopReason ? { stopReason: localDecision.stopReason } : {}),
+              error,
+            };
+            return;
+          }
+          num = localDecision.number;
+          amt = localDecision.amount;
+          side = localDecision.side === 'lay' ? 'lay' : 'back';
+          minimumOdds = localDecision.minimumOdds ?? null;
+          maximumOdds = localDecision.maximumOdds ?? null;
+        } else if (targetNumber === 'prediction') {
+          const predictionBet = choosePredictionBet();
+          if (predictionBet.error) {
+            lastAutoClickRound = roundKey;
+            lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, error: predictionBet.error };
+            return;
+          }
+          num = predictionBet.number;
+          amt = Number(targetAmount);
+        } else {
+          if (settings.autoClickSmartStreak) {
+            const step = V32.smartStreakStep(rounds.map(x => x.n), settings.autoClickAmount, {
+              trigger: settings.autoClickSmartStreakTrigger,
+              mult: settings.autoClickSmartStreakMult,
+            });
+            if (step && step.action === 'wait') {
+              lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, error: step.reason };
+              return;
+            }
+            if (step && step.action === 'bet') {
+              targetNumber = step.number;
+              targetAmount = step.amount;
+            }
+          }
+          const pick = chooseClick(targetNumber, targetAmount);
+          if (pick.error) {
+            lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, error: `Auto-click paused: ${pick.error}` };
+            return;
+          }
+          num = pick.number;
+          amt = pick.amount;
+        }
       }
-      lastAutoClickAction = {
-        at: Date.now(),
-        round: roundKey,
+
+      if (![8, 9, 10, 11].includes(num) || !(amt > 0)) {
+        lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, error: 'Auto-click paused: choose Player 8, 9, 10 or 11 and an amount above 0.' };
+        return;
+      }
+
+      const liveOdds = side === 'lay' ? (tableOdds?.lay?.[num] ?? maximumOdds) : (tableOdds?.back?.[num] ?? minimumOdds);
+      const betLimit = evaluateBankrollLimits({
+        settings,
+        session,
+        balance: capture.balance,
+        stake: amt,
+        side,
+        odds: liveOdds,
+      });
+      if (!betLimit.allowed) {
+        if (betLimit.reached) {
+          raiseLimitAlarm(betLimit.reached, betLimit.reason);
+          if (embedded && betLimit.reached === 'target2x') desktopAutoClickSession = null;
+        }
+        lastAutoClickAction = {
+          at: Date.now(),
+          round: roundKey,
+          number: num,
+          amount: amt,
+          ok: false,
+          ...(betLimit.reached ? { stopReason: betLimit.reached } : {}),
+          error: betLimit.reason,
+        };
+        return;
+      }
+
+      lastAutoClickRound = roundKey;
+      const submissionTimeLeft = betSubmissionWindow(roundKey, minimumOdds, true, amt, {
         number: num,
-        amount: amt,
-        ok: res.ok,
-        error: settings?.autoClickReceiptHold ? receiptHoldMessage : res.ok ? null : res.error,
-        detail: res,
-      };
-      if (res.ok && !settings?.autoClickReceiptHold) {
-        setCapture({ note: `Auto-click confirmed in My Bet: Player ${num} (Back), ₹${amt}, game round ${roundKey}.` });
-      }
+        side,
+        minimumOdds,
+        maximumOdds,
+        paperQuoteRequired: false,
+      });
+      await executePlay({ num, amt, side, submissionTimeLeft, roundKey, minimumOdds, maximumOdds,
+        generation, betSession, afterRoundCount });
     } catch (e) {
+      lastAutoClickRound = roundKey;
       lastAutoClickAction = {
         at: Date.now(),
         round: roundKey,
-        number: num,
-        amount: amt,
         ok: false,
         error: e.message,
       };
     } finally {
       autoClicking = false;
       broadcast();
-
     }
   }
   function isOwnPage(u) {
@@ -1286,7 +1521,7 @@ function createMonitor({
         if (!r.ok) return json(400, r);
         const wasWaiting = autoClickWaitingForPrediction;
         const receiptHold = !!settings?.autoClickReceiptHold &&
-          !(embedded && !settings.autoClick && r.settings.autoClick);
+          !(embedded && !body.syncOnly && !settings.autoClick && r.settings.autoClick);
         settings = {...r.settings, autoClickReceiptHold: receiptHold,
           ...(receiptHold && settings.autoClickReceiptHoldReason ? {autoClickReceiptHoldReason: settings.autoClickReceiptHoldReason} : {}),
           autoClickWaitingForPrediction: wasWaiting && r.settings.autoClickPauseAfterLoss};
@@ -1336,7 +1571,12 @@ function createMonitor({
         const num = pick.number, amt = pick.amount;
         const afterRoundCount = rounds.length;
         const marketRound = capture.round;
-        const timeLeft = pick.minimumOdds ? betSubmissionWindow(marketRound, pick.minimumOdds, false) : undefined;
+        const timeLeft = pick.minimumOdds ? betSubmissionWindow(marketRound, pick.minimumOdds, false, amt, {
+          number: num,
+          side: 'back',
+          minimumOdds: pick.minimumOdds,
+          paperQuoteRequired: true,
+        }) : undefined;
         const res = await clickGameNumberAndAmount(num, amt, 'back', timeLeft, marketRound, pick.minimumOdds);
         trackBetResult(res, num, amt, afterRoundCount, capture.round === marketRound ? marketRound : null);
         lastAutoClickAction = {
@@ -1416,7 +1656,7 @@ function createMonitor({
     roundsFrom: (offset, limit) => rounds.slice(offset, offset + limit),
     gamePages: () => (context ? context.pages() : []), // For the end-to-end tests.
     clickNumberAndAmount: (num, amt) => clickGameNumberAndAmount(num, amt),
-    triggerAutoClick: checkAndTriggerAutoClick,
+    triggerAutoClick: checkAndTriggerAutoClick, playObservation,
   };
 }
 

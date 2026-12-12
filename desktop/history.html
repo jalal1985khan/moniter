@@ -1,0 +1,159 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>History</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+:root{color-scheme:dark;--bg:#0e1319;--panel:#151c25;--line:#232d3a;--text:#e7ecf1;--muted:#8b98a7;--field:#0b1016;
+  --accent:#5b9bff;--good:#5fc28f;--warn:#f5c04a;--bad:#ef7b7a;
+  --p8:#3987e5;--p9:#d95926;--p10:#199e70;--p11:#c98500}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--text);font:13px/1.45 -apple-system,system-ui,sans-serif;overflow-y:auto}
+.wrap{max-width:1180px;margin:0 auto;padding:18px 22px 30px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin-bottom:16px}
+.ph{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.ph h2{margin:0;font-size:13.5px;font-weight:600}
+.ph .meta{color:var(--muted);font-size:12px}
+.ph .sp{flex:1}
+.pb{padding:12px 16px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600;text-align:left;padding:8px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel)}
+td{padding:7px 16px;border-bottom:1px solid #1b232e;vertical-align:middle}
+tr:last-child td{border-bottom:0}
+tbody tr:hover td{background:#18212c}
+.num{text-align:right}
+.pos{color:var(--good)}.neg{color:var(--bad)}.muted{color:var(--muted)}
+.ball{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;font-size:11px;font-weight:700;color:#fff;background:#3a4656}
+.ball[data-n="8"]{background:var(--p8)}.ball[data-n="9"]{background:var(--p9)}.ball[data-n="10"]{background:var(--p10)}.ball[data-n="11"]{background:var(--p11);color:#1a1300}
+.ball.gap{outline:2px dashed var(--bad);outline-offset:1px}
+.strip{display:flex;flex-wrap:wrap;gap:6px}
+.pick{display:inline-flex;align-items:center;gap:6px}
+.hit{font-weight:700;font-size:12px}.hit.ok{color:var(--good)}.hit.no{color:var(--bad);opacity:.75}
+.filters{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--line)}
+label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+input{padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--field);color:var(--text);font:inherit}
+input:focus{outline:2px solid var(--accent);outline-offset:0;border-color:transparent}
+button{all:unset;box-sizing:border-box;cursor:default;padding:6px 12px;border-radius:7px;background:#1f2834;border:1px solid var(--line);color:var(--text);font-weight:500;white-space:nowrap}
+button:hover{background:#273241}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button:disabled{opacity:.4}
+.pager{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-top:1px solid var(--line);color:var(--muted)}
+.pager .row{display:flex;gap:6px}
+.foot{color:var(--muted);font-size:12px;margin:10px 0 0}
+.off{padding:60px 20px;text-align:center;color:var(--muted)}
+.hidden{display:none!important}
+.scrollx{overflow-x:auto}
+</style></head>
+<body>
+<div class="off" id="offline">Not connected to the server.</div>
+<div class="wrap hidden" id="ui">
+
+  <section class="panel" aria-labelledby="psH">
+    <div class="ph"><h2 id="psH">Past sessions</h2><span class="meta" id="psMeta"></span></div>
+    <div class="scrollx"><table>
+      <thead><tr><th>Date</th><th class="num">Rounds</th><th class="num">Net</th><th>Ended</th></tr></thead>
+      <tbody id="past"></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel" aria-labelledby="crH">
+    <div class="ph"><h2 id="crH">Captured results</h2><span class="meta" id="total"></span><span class="sp"></span>
+      <button id="csv" title="Save every captured round as a CSV file">Download CSV…</button></div>
+    <div class="pb">
+      <div class="strip" id="strip"></div>
+      <p class="foot">Newest first, last 60. A dashed ring marks a result captured after a gap (rounds may be missing before it).</p>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="rhH">
+    <div class="ph"><h2 id="rhH">Round history</h2><span class="sp"></span><span class="meta" id="histMeta"></span></div>
+    <div class="filters">
+      <label>From<input type="date" id="from"></label>
+      <label>To<input type="date" id="to"></label>
+      <button class="primary" id="filter">Filter</button>
+      <button id="today">Today</button>
+      <button id="clear">Clear</button>
+    </div>
+    <div class="scrollx"><table>
+      <thead><tr><th>Date &amp; time</th><th>Round</th><th>Winner</th><th>Recorded Back odds</th><th>Auto pick</th><th>Hottest (20)</th><th>Repeat last</th><th>Pattern (2)</th><th>Always 11</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+    <div class="pager"><span id="range"></span><div class="row"><button id="prev">← Prev</button><button id="next">Next →</button></div></div>
+  </section>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const money = n => (n < 0 ? '−₹' : '₹') + Math.abs(Number(n)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const ball = (n, gap) => `<span class="ball${gap ? ' gap' : ''}" data-n="${Number(n)}">${Number(n)}</span>`;
+const hit = ok => `<span class="hit ${ok ? 'ok' : 'no'}" aria-label="${ok ? 'hit' : 'miss'}">${ok ? '✓' : '✗'}</span>`;
+const when = t => new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+const LIMIT = 50;
+let offset = 0, lastTotal = null, loading = false;
+
+window.desktop.onState(s => {
+  $('offline').classList.toggle('hidden', !!s);
+  $('ui').classList.toggle('hidden', !s);
+  if (!s) { lastTotal = null; return; }
+  const past = s.pastSessions || [];
+  $('psMeta').textContent = past.length ? `last ${past.length}` : '';
+  $('past').innerHTML = past.length ? past.map(p => `<tr><td>${when(p.startedAt)}</td><td class="num">${Number(p.rounds) || 0}</td>`
+    + `<td class="num ${p.net > 0 ? 'pos' : p.net < 0 ? 'neg' : ''}">${p.net == null ? '–' : money(p.net)}</td>`
+    + `<td>${esc(String(p.reason || '').replace('limit: ', ''))}</td></tr>`).join('')
+    : '<tr><td colspan="4" class="muted">No finished sessions yet.</td></tr>';
+  const values = s.values || [], gaps = new Set(s.gaps || []);
+  $('total').textContent = `${Number(s.total || 0).toLocaleString()} total`;
+  const shown = [];
+  for (let i = values.length - 1; i >= 0 && shown.length < 60; i--) shown.push(ball(values[i], gaps.has(i)));
+  $('strip').innerHTML = shown.join('') || '<span class="muted">No results captured yet.</span>';
+  if (s.total !== lastTotal && !loading) { lastTotal = s.total; load(offset); }
+});
+
+async function load(off) {
+  if (loading) return;
+  loading = true;
+  offset = Math.max(0, off);
+  try {
+    const r = await window.desktop.historyQuery({ limit: LIMIT, offset, from: $('from').value, to: $('to').value });
+    if (!r.ok) { $('rows').innerHTML = `<tr><td colspan="9" class="muted">${esc(r.error || 'Could not load the history.')}</td></tr>`; return; }
+    const d = r.data;
+    const cell = (g, real, extra = '') => g == null ? '<td class="muted">–</td>' : `<td><span class="pick">${ball(g)}${extra}${hit(g === real)}</span></td>`;
+    $('rows').innerHTML = (d.items || []).map(x => {
+      const p = x.preds;
+      const reasons = {
+        'disconnect': 'after disconnect',
+        'missing-result-strip': 'result strip unavailable during round change',
+        'restart-overlap': 'restart could not match saved results',
+        'result-strip-overlap': 'result strip no longer matched',
+        'unchanged-result-strip': 'result strip stayed unchanged',
+        'capture-timeout': 'result readings stopped',
+      };
+      const duration = Number.isFinite(x.stripUnavailableMs)
+        ? ` · ${(x.stripUnavailableMs / 1000).toFixed(1)} s` : '';
+      const gap = x.gap ? ` <span class="muted">(${reasons[x.gapReason] || 'after gap'}${duration})</span>` : '';
+      const quote = x.quote;
+      const prices = quote?.back
+        ? `<td>${[8, 9, 10, 11].map(n => 'P' + n + ' ' + esc(quote.back[n])).join(' · ')}<br><small class="muted">Market ${esc(quote.round)} · ${when(quote.t)}</small></td>`
+        : '<td class="muted">No matched price</td>';
+      return `<tr><td>${when(x.t)}</td><td>${esc(x.round || '–')}${gap}</td><td>${ball(x.n)}</td>`
+        + prices
+        + (p ? cell(p.auto, x.n, ` <small class="muted">${esc(p.autoMethod)}</small>`) + cell(p.hot, x.n) + cell(p.rep, x.n) + cell(p.pat, x.n) + `<td>${hit(x.n === 11)}</td>`
+          : '<td colspan="5" class="muted">No continuous history available</td>') + '</tr>';
+    }).join('') || '<tr><td colspan="9" class="muted">No rounds match this date range.</td></tr>';
+    const total = d.total || 0;
+    $('histMeta').textContent = `${total.toLocaleString()} rounds`;
+    $('range').textContent = total ? `Showing ${offset + 1}–${Math.min(total, offset + LIMIT)} of ${total.toLocaleString()}` : 'No results';
+    $('prev').disabled = offset <= 0;
+    $('next').disabled = offset + LIMIT >= total;
+  } finally { loading = false; }
+}
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+$('filter').onclick = () => load(0);
+$('today').onclick = () => { $('from').value = $('to').value = ymd(new Date()); load(0); };
+$('clear').onclick = () => { $('from').value = $('to').value = ''; load(0); };
+$('prev').onclick = () => load(offset - LIMIT);
+$('next').onclick = () => load(offset + LIMIT);
+$('csv').onclick = () => window.desktop.historyCsv();
+</script>
+</body></html>

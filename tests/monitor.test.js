@@ -150,10 +150,12 @@ test('the dashboard is warned when rounds stop arriving, and recovers when they 
     assert.strictEqual(m.state().capture.status, 'live');
     await new Promise(r => setTimeout(r, 300));
     assert.strictEqual(m.state().capture.status, 'stale');
+    assert.strictEqual(m.state().capture.resultGapPending, true);
     m.onSnapshot({results: [11, 9, 10, 11, 11, 11, 10, 11, 8, 9], balance: 900}); // balance only: still stale
     assert.strictEqual(m.state().capture.status, 'stale');
     m.onSnapshot({results: [9, 10, 11, 11, 11, 10, 11, 8, 9, 10]});
     assert.strictEqual(m.state().capture.status, 'live');
+    assert.strictEqual(m.state().recent[0].gapReason, 'capture-timeout');
   } finally { await m.close(); }
 });
 
@@ -205,11 +207,19 @@ test('practice autoplay runs on captured rounds through the monitor', () => with
   m.onSnapshot({results: [11, 9, 10, 11, 11, 11, 10, 11, 8, 9], odds: {back: TEST_ODDS, lay: {8: 13.7, 9: 6.45, 10: 3.45, 11: 2.18}}});
   assert.deepStrictEqual((await call('/api/state')).tableOdds.back, TEST_ODDS);
   assert.strictEqual((await call('/api/practice/start', {method: 'Always Player 11', stake: 100, startBalance: 1000})).ok, true);
-  m.onSnapshot({results: [9, 10, 11, 11, 11, 10, 11, 8, 9, 11]}); // 11 won
-  m.onSnapshot({results: [10, 11, 11, 11, 10, 11, 8, 9, 11, 8]}); // 8 won
+  const initial = [11, 9, 10, 11, 11, 11, 10, 11, 8, 9];
+  const win = [9, 10, 11, 11, 11, 10, 11, 8, 9, 11];
+  const loss = [10, 11, 11, 11, 10, 11, 8, 9, 11, 8];
+  m.onSnapshot({results: initial, round: 'PRAC001', timer: 28, odds: {back: TEST_ODDS}});
+  m.onSnapshot({results: win, round: 'PRAC002', timer: 28, odds: {back: {...TEST_ODDS, 11: 9}}});
+  m.onSnapshot({results: win, round: 'PRAC002', timer: 27, odds: {back: TEST_ODDS}});
+  m.onSnapshot({results: loss, round: 'PRAC003', timer: 28});
+  m.onSnapshot({results: [...loss.slice(1), 11], round: 'PRAC004'});
   let s = await call('/api/state');
   assert.strictEqual(s.practice.rounds, 2);
   assert.strictEqual(s.practice.balance, 1008);
+  assert.strictEqual(s.practice.bets[0].odds, 2.08, 'the result uses the odds captured before it');
+  assert.strictEqual(s.practice.bets.at(-1).void, 'odds', 'cached prices cannot settle an unpriced result');
   await call('/api/practice/stop', {});
   s = await call('/api/state');
   assert.strictEqual(s.practice.active, false);
@@ -395,3 +405,466 @@ test('autoclick toggle and state endpoint work through the monitor', () => withM
   assert.strictEqual(s.autoClick.number, '10');
   assert.strictEqual(s.autoClick.amount, 50);
 }));
+
+test('desktop Auto-click is armed by a new session and preserves interrupted submission holds', async () => {
+  const dataDir = tmp();
+  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({autoClick: true, autoClickAmount: 20, budget:500, lossLimit:100}));
+  fs.writeFileSync(path.join(dataDir, 'session.json'), JSON.stringify({active:true, startedAt:Date.now(), startBalance:500, balance:500}));
+  fs.writeFileSync(path.join(dataDir, 'bet-tracking.json'), JSON.stringify({pending: [], submitting: true}));
+  const monitor = createMonitor({port: 0, dataDir, odds: ODDS, embedded: {close() {}}});
+  try {
+    const port = await monitor.listen();
+    assert.strictEqual(monitor.state().autoClick.enabled, false);
+    assert.strictEqual(monitor.state().autoClick.receiptHold, true);
+    assert.strictEqual(monitor.state().autoClick.receiptHoldReason, 'interrupted-submission');
+    const persisted = JSON.parse(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8'));
+    assert.strictEqual(persisted.autoClick, true);
+    assert.strictEqual(persisted.autoClickReceiptHold, true);
+    const post = async (route, body = {}) => (await fetch(`http://127.0.0.1:${port}${route}`, {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body),
+    })).json();
+    assert.strictEqual((await post('/api/session/end')).ok, true);
+    assert.strictEqual(monitor.state().autoClick.enabled, false);
+    assert.strictEqual((await post('/api/session/start', {startBalance:500})).ok, true);
+    assert.strictEqual(monitor.state().autoClick.enabled, true);
+    assert.strictEqual(monitor.state().autoClick.receiptHold, true);
+    assert.strictEqual((await post('/api/session/end')).ok, true);
+    assert.strictEqual(monitor.state().autoClick.enabled, false);
+  } finally {
+    await monitor.close();
+    fs.rmSync(dataDir, {recursive: true});
+  }
+});
+
+test('history-based submissions accept an unknown fee and reject a 100% fee', () => withMonitor(async ({call}) => {
+  const settings = {budget:500, lossLimit:100};
+  const request = {number:'auto', amount:20};
+  await call('/api/settings', {...settings, historyCommissionPct:null});
+  assert.match((await call('/api/click', request)).error, /no qualifying recent paper return/i);
+  await call('/api/settings', {...settings, historyCommissionPct:100});
+  assert.match((await call('/api/click', request)).error, /100% exchange fee leaves no profit/i);
+  await call('/api/settings', {...settings, historyCommissionPct:0});
+  assert.match((await call('/api/click', request)).error, /no qualifying recent paper return/i);
+}));
+
+test('strategy review uses recorded prices and selects only from earlier scored rounds', () => {
+  const back = {8: 12, 9: 6, 10: 3, 11: 2};
+  const rows = Array.from({length: 102}, (_, i) => ({
+    n: i === 101 ? 8 : 11,
+    t: i * 10 + 2,
+    quote: {round: 'R' + i, t: i * 10 + 1, back},
+  }));
+  rows.push({n: 11, t: 1040}, {n: 11, t: 1050, gap: true, quote: {round: 'gap', t: 1049, back}});
+  const review = V32.reviewQuotedRounds(rows);
+  assert.strictEqual(review.quoted, 102);
+  const mismatched = V32.reviewQuotedRounds([{...rows[0], round:'OTHER-MARKET'}]);
+  assert.strictEqual(mismatched.quoted, 0);
+  assert.strictEqual(mismatched.quoteMissReasons['ambiguous-market'], 1);
+  const repeated = V32.reviewQuotedRounds([rows[0], rows[0]]);
+  assert.strictEqual(repeated.quoted, 1);
+  const disputed = V32.reviewQuotedRounds([rows[0], rows[0], {...rows[0], n: 8}]);
+  assert.strictEqual(disputed.quoted, 0);
+  assert.strictEqual(disputed.quoteMissReasons['ambiguous-market'], 3);
+  assert.strictEqual(disputed.paperEvidence.roundsSinceGap, 0);
+  assert.strictEqual(review.skipped, 101);
+  assert.strictEqual(review.adaptive.bets, 1);
+  assert.strictEqual(review.adaptive.units, -1);
+  assert.strictEqual(review.baseline.units, 100);
+  const modelWin = {8: 0.02, 9: 0.10, 10: 0.39, 11: 0.49};
+  assert.strictEqual(V32.reviewQuotedRounds(rows, null, 0, modelWin).modelPrices.positiveRounds, 102);
+  assert.strictEqual(V32.reviewQuotedRounds(rows, null, 30, modelWin).modelPrices.positiveRounds, 0);
+  const strong = rows.slice(0, 101);
+  assert.strictEqual(V32.reviewQuotedRounds(strong.slice(0, 20), back).next.action, 'skip');
+  assert.strictEqual(V32.reviewQuotedRounds(strong, back).next.number, 11);
+  const exactWin = V32.exact().win;
+  assert.strictEqual(V32.reviewQuotedRounds([], {8:12.2, 9:5.95, 10:3.2, 11:2.08}, 0, exactWin).next.reason, V32.PAPER_SKIP_REASONS.model);
+  assert.strictEqual(V32.reviewQuotedRounds(strong, {...back, 11:2.08}, 0, exactWin).next.reason, V32.PAPER_SKIP_REASONS.model);
+  assert.strictEqual(V32.reviewQuotedRounds(strong, {...back, 11:2.2}, 0, exactWin).next.number, 11);
+  assert.strictEqual(V32.reviewQuotedRounds(strong, {...back, 11:2.2}, 5, exactWin).next.reason, V32.PAPER_SKIP_REASONS.model);
+  assert.strictEqual(V32.reviewQuotedRounds(strong, {...back, 11: 1.01}).next.action, 'skip');
+  assert.strictEqual(V32.reviewQuotedRounds([...strong, {n: 11, t: 1030, gap: true}], back).next.action, 'skip');
+  const paperHistory = strong.map(row => ({
+    ...row, quote: {...row.quote, paper: {version: 1, action: 'pick', number: 11, price: back[11]}},
+  }));
+  assert.strictEqual(V32.reviewQuotedRounds(paperHistory.slice(0, 99)).paperEvidence.lowerReturn, null);
+  assert.strictEqual(V32.reviewQuotedRounds(paperHistory).paperEvidence.lowerReturn, 1);
+  const contradictory = {...paperHistory.at(-1), round:'OTHER-MARKET'};
+  const afterConflict = V32.reviewQuotedRounds([...paperHistory, contradictory], back);
+  assert.strictEqual(afterConflict.paperEvidence.roundsSinceGap, 0);
+  assert.strictEqual(afterConflict.paperEvidence.bets, 0);
+  assert.strictEqual(afterConflict.next.reason, V32.PAPER_SKIP_REASONS.continuity);
+  assert.strictEqual(V32.reviewQuotedRounds(paperHistory, null, null, exactWin).paperEvidence.bets, 0);
+  const feeHistory = paperHistory.map(row => ({...row, quote: {...row.quote, paper: {...row.quote.paper, commissionPct: 10}}}));
+  const netReview = V32.reviewQuotedRounds(feeHistory, back, 10);
+  assert.ok(Math.abs(netReview.paperEvidence.lowerReturn - 0.9) < 1e-9);
+  assert.strictEqual(V32.reviewQuotedRounds(feeHistory, back, 11).paperEvidence.bets, 0);
+  assert.strictEqual(V32.reviewQuotedRounds(feeHistory, back, 100).next.action, 'skip');
+  assert.strictEqual(V32.reviewQuotedRounds([...paperHistory, {n: 11, t: 1030, gap: true}]).paperEvidence.bets, 0);
+  const resume = V32.reviewQuotedRounds([...paperHistory, {n:11,t:1030,gap:true}, {n:10,t:1040},
+    {n:11,t:1050,quote:{round:'RECOVERY',t:1049,back}}]);
+  assert.strictEqual(resume.paperEvidence.pricedSinceGap, 1);
+  assert.strictEqual(resume.paperEvidence.roundsSinceGap, 2);
+  assert.strictEqual(V32.reviewQuotedRounds([...paperHistory, {n:11,t:1030,gap:true}], back).next.reason, V32.PAPER_SKIP_REASONS.continuity);
+  const afterGap = Array.from({length: 20}, (_, i) => ({n:11,t:1100 + i}));
+  const recovered = V32.reviewQuotedRounds([...paperHistory, {n:11,t:1030,gap:true}, ...afterGap], back);
+  assert.strictEqual(recovered.next.number, 11, 'paper review can use priced evidence from before the gap');
+  assert.strictEqual(recovered.paperEvidence.bets, 0, 'the live paper return gate still resets at a gap');
+});
+
+test('monitor persists a pre-result quote and skips ambiguous pricing', () => withMonitor(async ({m, call, dataDir}) => {
+  await call('/api/settings', {budget: 500, lossLimit: 100, timeLimitMin: 0, newestSide: 'right'});
+  const initial = [8, 11, 10, 11, 9, 10, 11, 8, 9, 10];
+  const following = [...initial.slice(1), 11];
+  const back = {8: 12, 9: 6, 10: 3, 11: 2.08};
+  m.onSnapshot({results: initial, round: 'ROUND001', timer: 28, odds: {back}});
+  const beforeResult = JSON.parse(fs.readFileSync(path.join(dataDir, 'paper-decision.json'), 'utf8'));
+  assert.strictEqual(beforeResult.round, 'ROUND001');
+  assert.strictEqual(beforeResult.paper.action, 'skip');
+  m.onSnapshot({results: following, round: 'ROUND002', timer: 29, odds: {back: {...back, 11: 9}}});
+  const stored = fs.readFileSync(path.join(dataDir, 'rounds.ndjson'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.strictEqual(stored.at(-1).quote.round, 'ROUND001');
+  assert.strictEqual(stored.at(-1).round, 'ROUND001', 'the completed result uses its own market ID');
+  assert.strictEqual(stored.at(-1).quote.back[11], 2.08);
+  assert.deepStrictEqual(stored.at(-1).quote.paper, beforeResult.paper);
+  m.onSnapshot({results: following, round: 'ROUND002', timer: 28, odds: {back}});
+  m.onSnapshot({results: following, round: 'ROUND003', timer: 28, odds: {back}});
+  m.onSnapshot({results: [...following.slice(1), 8], round: 'ROUND004', timer: 0});
+  const review = await call('/api/history/strategy-review');
+  assert.strictEqual(review.quoted, 1);
+  assert.strictEqual(review.paper.decisions, 1);
+  assert.strictEqual(review.paperSkips.collecting, 1);
+  assert.ok(Math.abs(review.baseline.units - 1.08) < 1e-9);
+  assert.strictEqual(review.quoteMissReasons['ambiguous-market'], 1);
+}));
+
+test('unchanged results across distinct open markets flag a gap without inventing winners', () => withMonitor(async ({m, call}) => {
+  await call('/api/settings', {budget: 500, lossLimit: 100, timeLimitMin: 0, newestSide: 'right'});
+  const results = [8, 11, 10, 11, 9, 10, 11, 8, 9, 10];
+  const back = {8: 12, 9: 6, 10: 3, 11: 2.08};
+  const read = (round, strip = results) => m.onSnapshot({results: strip, round, timer: 28, odds: {back}});
+  read('MARKET01');
+  read('MARKET01');
+  read('MARKET02');
+  read('MARKET03');
+  assert.notStrictEqual(m.state().capture.resultGapPending, true);
+  read('MARKET04');
+  assert.strictEqual(m.state().capture.resultGapPending, true);
+  assert.strictEqual(m.state().total, 0);
+  assert.strictEqual((await call('/api/history/strategy-review')).currentPaper, null);
+  read('MARKET05', [...results.slice(1), 11]);
+  assert.strictEqual(m.state().capture.resultGapPending, false);
+  assert.strictEqual(m.state().total, 1);
+  assert.strictEqual(m.state().recent[0].gap, true);
+  assert.strictEqual(m.state().recent[0].gapReason, 'unchanged-result-strip');
+  assert.strictEqual(m.state().recent[0].quote, undefined);
+}));
+
+test('synced quotes retain original prices and review each capture source separately', () => withMonitor(async ({call}) => {
+  const source = '15f711b1-6c0d-4099-a53d-9c5d4a708af0';
+  const other = 'd6b64c98-d592-4a22-bcec-2b516ae7fca7';
+  const row = {n: 11, t: 20, quote: {round: 'ROUND1', t: 10, remaining: 28, back: TEST_ODDS,
+    paper: {version: 1, action: 'pick', number: 11, price: 2.08}}};
+  const sync = (origin, offset, items) => call('/api/sync/rounds', {source: origin, offset, items});
+  const review = origin => call('/api/history/strategy-review' + (origin ? '?source=' + origin : ''));
+  assert.strictEqual((await sync(source, 0, [row])).ok, true);
+  assert.strictEqual((await sync(source, 0, [row])).ok, true);
+  assert.strictEqual((await sync(other, 0, [{n: 8, t: 21, gap: true, gapReason: 'disconnect'}])).ok, true);
+  assert.strictEqual((await sync(other, 1, [{n:9, t:3000, gap:true, gapReason:'missing-result-strip', stripUnavailableMs:2500}])).ok, true);
+  assert.strictEqual((await sync(source, 2, [{...row, t: 30}])).ok, true);
+  assert.strictEqual((await sync(source, 3, [{...row, quote: {...row.quote, t: 21}}])).ok, false);
+  assert.strictEqual((await review()).rounds, 0);
+  assert.strictEqual((await review(other)).quoted, 0);
+  assert.strictEqual((await call('/api/history?excludeLatest=0')).items.find(item => item.t === 21).gapReason, 'disconnect');
+  const history = (await call('/api/history?excludeLatest=0')).items;
+  assert.strictEqual(history.find(item => item.t === 3000).stripUnavailableMs, 2500);
+  assert.strictEqual(history.find(item => item.t === 3000).preds, null);
+  assert.strictEqual(history.find(item => item.t === 30).preds, null, 'cannot predict through a missing source offset');
+  assert.strictEqual((await sync(source, 3, [{n:8,t:40}])).ok, true);
+  assert.strictEqual((await call('/api/history?excludeLatest=0')).items.find(item => item.t === 40).preds.rep, 11);
+  const result = await review(source);
+  assert.strictEqual(result.rounds, 3);
+  assert.strictEqual(result.quoted, 1);
+  assert.strictEqual(result.paper.bets, 1);
+  assert.ok(Math.abs(result.paper.units - 1.08) < 1e-9);
+}));
+
+test('RidersExch results without an attributed market have no round ID', async () => {
+  const dataDir = tmp();
+  fs.writeFileSync(path.join(dataDir, 'meta.json'), JSON.stringify({url:'https://ridersexch.com/casino/card32'}));
+  const m = createMonitor({port:0, dataDir, odds:ODDS});
+  try {
+    const results = [8, 11, 10, 11, 9, 10, 11, 8, 9, 10];
+    m.onSnapshot({round:'MARKET01', results});
+    m.onSnapshot({round:'MARKET02', results:[...results.slice(1), 11]});
+    assert.strictEqual(m.state().recent[0].n, 11);
+    assert.strictEqual(m.state().recent[0].round, null);
+  } finally {
+    await m.close();
+  }
+});
+
+test('RidersExch confirmation requires a result attributed to the bet market', async () => {
+  for (const marketRound of ['MARKET01', 'MARKET02', null]) {
+    const dataDir = tmp();
+    fs.writeFileSync(path.join(dataDir, 'meta.json'), JSON.stringify({url:'https://ridersexch.com/casino/card32'}));
+    fs.writeFileSync(path.join(dataDir, 'bet-tracking.json'), JSON.stringify({
+      submitting:false, pending:[{number:11, amount:20, afterRoundCount:0, marketRound}],
+    }));
+    const m = createMonitor({port:0, dataDir, odds:ODDS});
+    try {
+      const results = [8, 11, 10, 11, 9, 10, 11, 8, 9, 10];
+      m.onSnapshot({round:'MARKET01', timer:28, results, odds:{back:TEST_ODDS}});
+      m.onSnapshot({round:'MARKET02', timer:28, results:[...results.slice(1), 11], odds:{back:TEST_ODDS}});
+      assert.strictEqual(m.state().recent[0].round, 'MARKET01');
+      assert.strictEqual(m.state().autoClick.receiptHold, marketRound !== 'MARKET01');
+    } finally {
+      await m.close();
+    }
+  }
+});
+
+test('RidersExch keeps a late quote when the sole successor has no readable market state', async () => {
+  const dataDir = tmp();
+  fs.writeFileSync(path.join(dataDir, 'meta.json'), JSON.stringify({url:'https://ridersexch.com/casino/card32'}));
+  const m = createMonitor({port:0, dataDir, odds:ODDS});
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    const results = [8, 11, 10, 11, 9, 10, 11, 8, 9, 10];
+    m.onSnapshot({round:'MARKET01', timer:25, results, odds:{back:TEST_ODDS}});
+    now += 25000;
+    m.onSnapshot({round:'MARKET01', timer:0, results, marketClosed:true});
+    now += 59000;
+    m.onSnapshot({round:'MARKET02', timer:null, results:[...results.slice(1), 11]});
+    assert.strictEqual(m.state().recent[0].round, 'MARKET01');
+    assert.strictEqual(m.state().recent[0].quote?.back[11], TEST_ODDS[11]);
+  } finally {
+    Date.now = realNow;
+    await m.close();
+  }
+});
+
+test('a delayed result uses the closed market quote while its sole successor is open', () => withMonitor(async ({m, call}) => {
+  await call('/api/settings', {budget:500, lossLimit:100, timeLimitMin:0, newestSide:'right'});
+  const old = [8, 11, 10, 11, 9, 10, 11, 8, 9, 10];
+  const read = (round, timer, back, results = old) => m.onSnapshot({round, timer, odds: back ? {back} : null, results});
+  read('MARKET01', 28, TEST_ODDS);
+  read('MARKET01', 0, null);
+  const nextOdds = {...TEST_ODDS, 11: 8};
+  read('MARKET02', 29, nextOdds);
+  read('MARKET02', 27, nextOdds, [...old.slice(1), 11]);
+  const completed = m.state().recent[0];
+  assert.strictEqual(completed.quote.round, 'MARKET01');
+  assert.strictEqual(completed.round, 'MARKET01');
+  assert.strictEqual(completed.quote.back[11], 2.08);
+}));
+
+test('capture distinguishes an unreadable countdown from missing market prices', () => withMonitor(async ({m, call}) => {
+  await call('/api/settings', {budget:500, lossLimit:100, timeLimitMin:0, newestSide:'right'});
+  const old = [8, 11, 10, 11, 9, 10, 11, 8, 9, 10];
+  const next = [...old.slice(1), 11];
+  m.onSnapshot({round:'MARKET01', timer:null, odds:{back:TEST_ODDS}, results:old});
+  m.onSnapshot({round:'MARKET02', timer:0, results:next});
+  m.onSnapshot({round:'MARKET03', timer:0, results:[...next.slice(1), 8]});
+  const result = await call('/api/history/strategy-review');
+  assert.strictEqual(result.quoted, 0);
+  assert.strictEqual(result.quoteMissReasons['unreadable-clock'], 1);
+  assert.strictEqual(result.quoteMissReasons['no-open-price'], 1);
+}));
+
+test('older prices survive a slow result only with observed close and matching market', () => withMonitor(async ({m, call}) => {
+  await call('/api/settings', {budget:500, lossLimit:100, timeLimitMin:0, newestSide:'right'});
+  const initial = [8, 11, 10, 11, 9, 10, 11, 8, 9, 10];
+  const next = [...initial.slice(1), 11];
+  const last = [...next.slice(1), 8];
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    m.onSnapshot({results:initial, round:'SLOW001', timer:28, odds:{back:TEST_ODDS}});
+    now += 30000;
+    m.onSnapshot({results:initial, round:'SLOW001', timer:null, marketClosed:true});
+    now += 52000;
+    m.onSnapshot({results:next, round:'SLOW001', timer:0});
+    assert.strictEqual(m.state().recent[0].quote?.round, 'SLOW001');
+    now += 2000;
+    m.onSnapshot({results:next, round:'SLOW002', timer:28, odds:{back:TEST_ODDS}});
+    now += 82000;
+    m.onSnapshot({results:last, round:'SLOW003', timer:0});
+    assert.strictEqual(m.state().recent[0].quote, undefined);
+    assert.strictEqual(m.state().recent[0].quoteMiss, 'expired-quote');
+    assert.strictEqual(m.state().recent[0].quoteMissDetail.observedClose, false);
+    now += 2000;
+    m.onSnapshot({results:last, round:'SLOW003', timer:28, odds:{back:TEST_ODDS}});
+    now += 30000;
+    m.onSnapshot({results:last, round:'SLOW003', timer:null, marketClosed:true});
+    now += 52000;
+    m.onSnapshot({results:[...last.slice(1), 11], round:'SLOW004', timer:28, odds:{back:TEST_ODDS}});
+    assert.strictEqual(m.state().recent[0].quote?.round, 'SLOW003');
+    const prior = [...last.slice(1), 11];
+    const advanced = [...prior.slice(1), 9];
+    now += 1000;
+    m.onSnapshot({results:prior, round:'SLOW004', timer:25, odds:{back:TEST_ODDS}});
+    now += 25000;
+    m.onSnapshot({results:prior, round:'SLOW004', timer:0, marketClosed:true});
+    now += 52000;
+    m.onSnapshot({results:advanced, round:'SLOW005', timer:0, marketClosed:true});
+    assert.strictEqual(m.state().recent[0].quote?.round, 'SLOW004', 'the sole successor can still have locked odds');
+    now += 1000;
+    m.onSnapshot({results:advanced, round:'SLOW005', timer:25, odds:{back:TEST_ODDS}});
+    now += 25000;
+    m.onSnapshot({results:advanced, round:'SLOW005', timer:0});
+    m.onSnapshot({results:advanced, round:'SLOW006', timer:0});
+    now += 52000;
+    m.onSnapshot({results:[...advanced.slice(1), 8], round:'SLOW007', timer:0});
+    assert.strictEqual(m.state().recent[0].quoteMiss, 'ambiguous-market', 'multiple successor headers invalidate the price');
+    assert.strictEqual(m.state().recent[0].quoteMissDetail.firstSuccessor, 'SLOW006');
+    assert.strictEqual(m.state().recent[0].quoteMissDetail.observedRound, 'SLOW007');
+    const tiebreak = [...advanced.slice(1), 8];
+    now += 1000;
+    m.onSnapshot({results:tiebreak, round:'SLOW007', timer:25, odds:{back:TEST_ODDS}});
+    now += 25000;
+    m.onSnapshot({results:tiebreak, round:'SLOW007', timer:0});
+    now += 120000;
+    m.onSnapshot({results:tiebreak, round:'SLOW007', timer:10, marketClosed:true});
+    now += 33000;
+    m.onSnapshot({results:[...tiebreak.slice(1), 10], round:'SLOW008', timer:25, odds:{back:TEST_ODDS}});
+    assert.strictEqual(m.state().recent[0].quote?.round, 'SLOW007', 'new evidence of the same closed market preserves a long tiebreak quote');
+  } finally {
+    Date.now = realNow;
+  }
+}));
+
+test('embedded capture explains a redirect from 32 Cards to the homepage', async () => {
+  const monitor = createMonitor({port:0, dataDir:tmp(), odds:ODDS,
+    embedded:{open: () => 'https://ridersexch.com/', close(){}}});
+  try {
+    assert.strictEqual((await monitor.start('https://ridersexch.com/casino/card32')).ok, true);
+    assert.match(monitor.state().capture.note, /opened its homepage/);
+    monitor.onSnapshot({results:[11,9,10,11,11,11,10,11,8,9]});
+    assert.strictEqual(monitor.state().capture.status, 'live');
+  } finally {
+    await monitor.close();
+  }
+});
+
+test('capture explains when a newly opened game never provides its first result strip', async () => {
+  const monitor = createMonitor({port:0, dataDir:tmp(), odds:ODDS, staleMs:30,
+    embedded:{open(){}, close(){}}});
+  await monitor.listen();
+  try {
+    assert.strictEqual((await monitor.start('https://example.com/cards')).ok, true);
+    assert.strictEqual(monitor.state().capture.status, 'waiting');
+    for (let i = 0; i < 50 && !monitor.state().capture.waitingWarning; i++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.match(monitor.state().capture.note, /No result strip has been read/);
+    monitor.onSnapshot({results:[11,9,10,11,11,11,10,11,8,9]});
+    assert.strictEqual(monitor.state().capture.status, 'live');
+    await monitor.start('https://example.com/cards');
+    assert.strictEqual(monitor.state().capture.waitingWarning, false);
+  } finally { await monitor.close(); }
+});
+
+test('a round change without a result strip invalidates the pending quote', () => withMonitor(async ({m, call}) => {
+  await call('/api/settings', {budget:500, lossLimit:100, timeLimitMin:0, newestSide:'right'});
+  const strip = [8, 11, 10, 11, 9, 10, 11, 8, 9, 10];
+  m.onSnapshot({round:'MISSING01', timer:28, results:strip, odds:{back:TEST_ODDS}});
+  assert.notStrictEqual((await call('/api/history/strategy-review')).currentPaper, null);
+  m.onSnapshot({round:'MISSING02', timer:29, results:null, odds:{back:TEST_ODDS}});
+  assert.strictEqual(m.state().capture.resultGapPending, true);
+  assert.strictEqual((await call('/api/history/strategy-review')).currentPaper, null);
+  m.onSnapshot({round:'MISSING02', timer:26, results:[...strip.slice(1), 11], odds:{back:TEST_ODDS}});
+  assert.strictEqual(m.state().recent[0].gap, true);
+  assert.strictEqual(m.state().recent[0].gapReason, 'missing-result-strip');
+  assert.strictEqual(m.state().recent[0].quote, undefined);
+}));
+
+test('a disconnect cannot settle a result until the strip is readable again', () => withMonitor(async ({m, call}) => {
+  await call('/api/settings', {budget:500, lossLimit:100, timeLimitMin:0, newestSide:'right'});
+  const strip = [8, 11, 10, 11, 9, 10, 11, 8, 9, 10];
+  const next = [...strip.slice(1), 11];
+  m.onSnapshot({round:'DISCONNECT01', timer:28, results:strip, odds:{back:TEST_ODDS}});
+  const total = m.state().total;
+  m.onSnapshot({round:'DISCONNECT02', timer:28, results:next, odds:{back:TEST_ODDS}, disconnected:true});
+  assert.strictEqual(m.state().total, total);
+  assert.strictEqual(m.state().capture.resultGapPending, true);
+  m.onSnapshot({round:'DISCONNECT02', timer:26, results:strip, odds:{back:TEST_ODDS}});
+  assert.match(m.state().capture.note, /results strip is readable again/);
+  assert.strictEqual(m.state().total, total);
+  m.onSnapshot({round:'DISCONNECT02', timer:25, results:next, odds:{back:TEST_ODDS}});
+  assert.strictEqual(m.state().total, total + 1);
+  assert.strictEqual(m.state().recent[0].gapReason, 'disconnect');
+  assert.ok(Number.isInteger(m.state().recent[0].stripUnavailableMs));
+  assert.strictEqual(m.state().recent[0].quote, undefined);
+}));
+
+test('RidersExch only recovers a brief strip loss across a single known market transition', async () => {
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    for (const [recoveryDelay, resultDelay, interrupted] of [[1500, 0, false], [505, 3500, false], [2500, 0, false], [505, 3500, true]]) {
+      const dataDir = tmp();
+      fs.writeFileSync(path.join(dataDir, 'meta.json'), JSON.stringify({url:'https://ridersexch.com/casino/card32'}));
+      const m = createMonitor({port:0, dataDir, odds:ODDS});
+      try {
+        const results = [8, 11, 10, 11, 9, 10, 11, 8, 9, 10];
+        m.onSnapshot({round:'MARKET01', timer:28, results, odds:{back:TEST_ODDS}});
+        now += 28000;
+        m.onSnapshot({round:'MARKET01', timer:0, results, marketClosed:true});
+        now += 500;
+        m.onSnapshot({round:'MARKET02', results:null});
+        assert.strictEqual(m.state().capture.resultGapPending, true);
+        now += recoveryDelay;
+        if (resultDelay) {
+          m.onSnapshot({round:'MARKET02', results});
+          now += resultDelay;
+          if (interrupted) m.onSnapshot({round:'MARKET02', results:null});
+        }
+        m.onSnapshot({round:'MARKET02', results:[...results.slice(1), 11]});
+        const result = m.state().recent[0];
+        const gap = recoveryDelay > 2000 || interrupted;
+        assert.strictEqual(!!result.gap, gap);
+        assert.strictEqual(result.quote?.round, gap ? undefined : 'MARKET01');
+        assert.strictEqual(result.stripRecoveryMs, gap ? undefined : recoveryDelay);
+        assert.strictEqual(result.stripUnavailableMs, gap ? recoveryDelay : undefined);
+      } finally {
+        await m.close();
+      }
+    }
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('a slow round that later loses readings discards its pending price', async () => {
+  const m = createMonitor({port:0, dataDir:tmp(), odds:ODDS, staleMs:100});
+  const port = await m.listen();
+  const strip = [8, 11, 10, 11, 9, 10, 11, 8, 9, 10];
+  const review = async () => (await fetch('http://127.0.0.1:' + port + '/api/history/strategy-review')).json();
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    m.onSnapshot({round:'STALL001', results:strip, timer:27, odds:{back:TEST_ODDS}});
+    assert.notStrictEqual((await review()).currentPaper, null);
+    now += 125;
+    m.onSnapshot({round:'STALL001', results:strip, timer:0, marketClosed:true});
+    await new Promise(resolve => setTimeout(resolve, 125));
+    assert.strictEqual(m.state().capture.status, 'stale');
+    assert.notStrictEqual(m.state().capture.resultGapPending, true);
+    assert.strictEqual((await review()).currentPaper, null);
+    now += 125;
+    await new Promise(resolve => setTimeout(resolve, 125));
+    assert.strictEqual(m.state().capture.resultGapPending, true);
+    assert.strictEqual((await review()).currentPaper, null);
+    m.onSnapshot({round:'STALL002', results:[...strip.slice(1), 11]});
+    assert.strictEqual(m.state().recent[0].gapReason, 'capture-timeout');
+    assert.strictEqual(m.state().recent[0].quote, undefined);
+  } finally {
+    Date.now = realNow;
+    await m.close();
+  }
+});

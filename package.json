@@ -9,7 +9,26 @@
     "test": "node --test tests/*.test.js"
   },
   "dependencies": {
+    "pg": "^8.23.1",
     "playwright-core": "1.64.1"
   },
-  "engines": {"node": ">=18"}
+  "engines": {
+    "node": ">=18"
+  },
+  "directories": {
+    "lib": "lib",
+    "test": "tests"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jalal1985khan/moniter.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/jalal1985khan/moniter/issues"
+  },
+  "homepage": "https://github.com/jalal1985khan/moniter#readme"
 }

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Sign in to V-32 Monitor</title>
+<style>
+:root{color-scheme:dark}body{font:15px system-ui;background:#111821;color:#ebf1f8;padding:22px 28px}
+h1{font-size:24px;margin:0 0 16px}label{display:block;margin:12px 0}
+input,button{font:inherit;padding:8px;border-radius:6px}input{display:block;width:100%;box-sizing:border-box;margin-top:4px}
+button{background:#2761ca;color:white;border:0;padding-inline:16px}#status{color:#ffaeaa}
+</style>
+<h1>V-32 Monitor</h1>
+<form id="form">
+<label>Username<input name="username" required autofocus autocomplete="username"></label>
+<label>Password<input name="password" required type="password" autocomplete="current-password"></label>
+<button>Sign in</button>
+<p id="status" role="alert"></p>
+</form>
+<script>
+const form = document.getElementById('form');
+const status = document.getElementById('status');
+const button = form.querySelector('button');
+form.onsubmit = async event => {
+  event.preventDefault();
+  button.disabled = true;
+  status.textContent = '';
+  const credentials = Object.fromEntries(new FormData(form));
+  credentials.username = credentials.username.trim().toLowerCase();
+  form.password.value = '';
+  try {
+    const result = await window.desktop.login(credentials);
+    if (!result.ok) status.textContent = result.error || 'Sign-in failed.';
+  } catch {
+    status.textContent = 'Unable to sign in. Try again.';
+  } finally { button.disabled = false; }
+};
+</script>
+</html>

@@ -1,0 +1,115 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Charts</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
+<link rel="stylesheet" href="native.css">
+<script src="native.js"></script>
+<style>.trend{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:6px 18px}.trend h3{margin:6px 0 2px;font-size:12.5px;font-weight:600}.trend h3 i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}</style>
+</head>
+<body>
+<div class="off" id="offline">Not connected to the server.</div>
+<div class="wrap hidden" id="ui">
+
+  <section class="panel" aria-labelledby="wH">
+    <div class="ph"><h2 id="wH">Win / loss this session</h2></div>
+    <div class="pb">
+      <p class="sub">Net result over time, against your stop-loss and profit target</p>
+      <div id="chNet"></div>
+      <p class="sub" style="margin-top:16px">Each balance change (latest 60)</p>
+      <div class="legend"><span><i style="background:var(--win)"></i>Win</span><span><i style="background:var(--loss)"></i>Loss</span></div>
+      <div id="chSteps"></div>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="tH">
+    <div class="ph"><h2 id="tH">Trend: each player's win share</h2><span class="meta" id="trendW"></span></div>
+    <div class="pb">
+      <p class="sub">The solid line is the share of recent rounds the player won; the dashed line is their true chance. Swings around the dashed line are normal and don't predict the next round.</p>
+      <div class="trend" id="trend"></div>
+    </div>
+  </section>
+
+  <div class="grid2">
+    <section class="panel" aria-labelledby="pH">
+      <div class="ph"><h2 id="pH">Wins by player</h2></div>
+      <div class="pb"><p class="sub">Share of captured rounds won; the white tick is the true chance</p><div id="chPlayers"></div></div>
+    </section>
+    <section class="panel" aria-labelledby="sH">
+      <div class="ph"><h2 id="sH">Session results</h2></div>
+      <div class="pb"><div class="legend"><span><i style="background:var(--win)"></i>Up</span><span><i style="background:var(--loss)"></i>Down</span></div><div id="chSessions"></div></div>
+    </section>
+  </div>
+</div>
+<script>
+const { money, sgnMoney, shortMoney, pct, clock, PLAYERS, COLOR } = N;
+const $ = id => document.getElementById(id);
+let S = null, key = null;
+
+window.desktop.onState(s => {
+  S = s;
+  $('offline').classList.toggle('hidden', !!s);
+  $('ui').classList.toggle('hidden', !s);
+  if (s) render();
+  else key = null;
+});
+window.addEventListener('resize', () => { key = null; if (S) render(); });
+
+function render() {
+  const ses = S.session && S.session.active ? S.session : null, st = S.settings || {}, win = S.win || {};
+  const k = [S.total, ses && ses.balances && ses.balances.length, ses && ses.startedAt, (S.pastSessions || []).length, st.lossLimit, st.profitTarget, innerWidth].join('|');
+  if (k === key) return;
+  key = k;
+
+  // Win / loss this session
+  const bal = ses && ses.balances ? ses.balances : [];
+  const pts = bal.map(p => ({ x: p.t, y: p.b - ses.startBalance }));
+  if (pts.length === 1) pts.push({ x: Date.now(), y: pts[0].y });
+  const refs = [];
+  if (st.lossLimit) refs.push({ y: -st.lossLimit, label: `Stop-loss ${shortMoney(-st.lossLimit)}`, cls: 'loss' });
+  if (st.profitTarget) refs.push({ y: st.profitTarget, label: `Target +${shortMoney(st.profitTarget)}`, cls: 'win' });
+  N.line($('chNet'), { points: ses ? pts : [], step: true, refs, includeZero: true, height: 200, yFmt: shortMoney, xFmt: clock,
+    emptyText: 'Start a session to chart your wins and losses.',
+    tip: i => [[sgnMoney(pts[i].y), 'net'], [money(bal[Math.min(i, bal.length - 1)].b), 'balance'], [clock(pts[i].x), '']] });
+  const steps = [];
+  for (let i = 1; i < bal.length; i++) steps.push({ t: bal[i].t, d: bal[i].b - bal[i - 1].b });
+  N.bars($('chSteps'), { bars: steps.slice(-60).map(s => ({ value: s.d, label: clock(s.t), tip: [[sgnMoney(s.d), s.d >= 0 ? 'won' : 'lost'], [clock(s.t), '']] })),
+    yFmt: shortMoney, height: 140, emptyText: ses ? 'Wins and losses appear here as your balance changes.' : 'Start a session to chart your wins and losses.' });
+
+  // Trend: rolling win share per player, same scale for all four.
+  const values = (S.values || []).slice(-600), n = values.length;
+  const w = n >= 120 ? 50 : n >= 40 ? 20 : 0;
+  $('trendW').textContent = w ? `rolling, last ${w} rounds` : '';
+  const trend = $('trend');
+  if (!w) trend.innerHTML = `<div class="chart-empty" style="grid-column:1/-1">Trends appear after 40 captured rounds (${n} so far).</div>`;
+  else {
+    if (trend.querySelectorAll('.tplot').length !== 4) trend.innerHTML = PLAYERS.map(p => `<div><h3><i style="background:${COLOR[p]}"></i>Player ${p}</h3><div class="tplot"></div></div>`).join('');
+    const plots = trend.querySelectorAll('.tplot');
+    const top = Math.max(0.7, ...PLAYERS.map(p => (win[p] || 0) + 0.15));
+    PLAYERS.forEach((p, k) => {
+      const tp = [];
+      let c = 0;
+      for (let i = 0; i < n; i++) {
+        if (values[i] === p) c++;
+        if (i >= w && values[i - w] === p) c--;
+        if (i >= w - 1) tp.push({ x: S.total - n + i + 1, y: c / w });
+      }
+      N.line(plots[k], { points: tp, color: COLOR[p], height: 130, yMin: 0, yMax: top, refs: [{ y: win[p], label: `true ${pct(win[p])}` }],
+        yFmt: v => Math.round(v * 100) + '%', xFmt: v => `#${v}`,
+        tip: i => [[pct(tp[i].y), `of the last ${w}`], [`true ${pct(win[p])}`, ''], [`round #${tp[i].x}`, '']] });
+    });
+  }
+
+  // Wins by player
+  const all = S.values || [], cnt = { 8: 0, 9: 0, 10: 0, 11: 0 };
+  for (const v of all) if (v in cnt) cnt[v]++;
+  N.bars($('chPlayers'), { bars: all.length ? PLAYERS.map(p => ({ value: cnt[p] / all.length, expected: win[p], label: `P${p}`, color: COLOR[p],
+    tip: [[pct(cnt[p] / all.length), `captured (${cnt[p]} wins)`], [pct(win[p]), 'true chance'], [`Player ${p}`, '']] })) : [],
+    showLabels: true, yFmt: v => Math.round(v * 100) + '%', emptyText: 'No results captured yet.' });
+
+  // Session results, oldest to newest
+  const past = (S.pastSessions || []).filter(p => p.net != null).slice().reverse();
+  N.bars($('chSessions'), { bars: past.map(p => ({ value: p.net, label: new Date(p.startedAt).toLocaleDateString('en-IN'),
+    tip: [[sgnMoney(p.net), 'net'], [`${p.rounds} rounds`, ''], [new Date(p.startedAt).toLocaleString('en-IN'), '']] })),
+    yFmt: shortMoney, emptyText: 'Finished sessions appear here.' });
+}
+</script>
+</body></html>

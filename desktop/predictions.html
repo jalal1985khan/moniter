@@ -1,0 +1,191 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Predictions</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
+<link rel="stylesheet" href="native.css">
+<script src="native.js"></script>
+</head>
+<body>
+<div class="off" id="offline">Not connected to the server.</div>
+<div class="wrap hidden" id="ui">
+
+  <section class="panel" aria-labelledby="reviewH">
+    <div class="ph"><h2 id="reviewH">Returns at recorded odds</h2><span class="meta" id="reviewCoverage"></span></div>
+    <div class="scrollx"><table>
+      <thead><tr><th>Simulated strategy</th><th class="num">Bets</th><th class="num">Net units</th><th class="num">Return on stake</th></tr></thead>
+      <tbody id="reviewRows"><tr><td colspan="4">Loading quoted rounds…</td></tr></tbody>
+    </table></div>
+    <div class="pb" id="reviewNote"></div>
+    <div class="pb" id="modelPriceNote" hidden></div>
+    <div class="pb" id="quoteMissNote" hidden></div>
+    <div class="pb" id="paperNote"></div>
+    <div class="pb" id="paperSkips" hidden></div>
+  </section>
+
+  <section class="panel" aria-labelledby="vH">
+    <div class="ph"><h2 id="vH">Predicted vs real result</h2><span class="meta" id="vsN"></span></div>
+    <div class="pb">
+      <div class="tiles" style="margin-bottom:14px">
+        <div class="tile"><div class="k">Our prediction (best chance: Player 11)</div><div class="v" id="vsWin">–</div><div class="s" id="vsWinSub"></div></div>
+        <div class="tile"><div class="k">If ₹100 was bet on it every round</div><div class="v" id="vsMoney">–</div><div class="s" id="vsMoneySub"></div></div>
+      </div>
+    </div>
+    <div class="scrollx"><table>
+      <thead><tr><th>Prediction method</th><th class="num">Same</th><th class="num">Different</th><th class="num">Win rate</th><th class="num">By chance</th><th>Normal luck range</th><th class="num">₹100 each round</th></tr></thead>
+      <tbody id="vsSum"></tbody>
+    </table></div>
+    <div class="pb">
+      <p class="foot" style="margin:0">Each prediction is made before the round, from earlier rounds only. A win rate inside the "Normal luck range" means the method did no better than chance. With few rounds that range is wide: one method will always look like a winner for a while.</p>
+      <p class="foot" id="oddsNote"></p>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="lH">
+    <div class="ph"><h2 id="lH">Model lab: trained prediction models</h2><span class="sp"></span><button class="primary" id="train">Retrain now</button></div>
+    <div class="pb">
+      <p class="foot" id="labInfo" style="margin:0 0 12px"></p>
+      <div class="verdict" id="verdict"></div>
+    </div>
+    <div class="scrollx"><table>
+      <thead><tr><th>Model</th><th>Next round</th><th class="num">Win rate</th><th>vs 32-card math</th><th class="num">Log score</th><th class="num">₹100 on its pick</th><th>Value bets</th></tr></thead>
+      <tbody id="labT"></tbody>
+    </table></div>
+    <div class="pb"><p class="foot" style="margin:0">Every model is trained walk-forward: it predicts each round from earlier rounds only, then learns the result. "vs 32-card math" is its win rate minus the exact model's on the same rounds; it only counts as a real edge if it stays clearly above zero (z above 2.5) over many rounds. Log score measures how good its percentages are (lower is better). Value bets: it bets only when it thinks the table's odds pay more than the risk.</p></div>
+  </section>
+</div>
+<script>
+const { esc, money, pct, ball, clock, PLAYERS } = N;
+const $ = id => document.getElementById(id);
+const signed = v => (v > 0 ? '+' : v < 0 ? '−' : '') + '₹' + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money100 = x => (x > 0 ? '+' : x < 0 ? '−' : '') + '₹' + Math.round(Math.abs(x * 100)).toLocaleString('en-IN');
+let btnTimer;
+let reviewTotal = null;
+
+async function loadReview(total) {
+  if (total === reviewTotal) return;
+  reviewTotal = total;
+  try {
+    const result = await window.desktop.strategyReview();
+    if (reviewTotal !== total) return;
+    if (!result) throw new Error('Unavailable');
+    const source = result.source === 'backend' ? ' · Backend history' : '';
+    $('reviewCoverage').textContent = `${result.quoted} of ${result.rounds} rounds priced${source}`;
+    $('reviewRows').innerHTML = [
+      ['History-based selection', result.adaptive],
+      ['Always Player 11', result.baseline],
+      ['Paper decisions recorded before results', result.paper],
+    ].map(([name, score]) => `<tr><td>${name}</td><td class="num">${score.bets}</td><td class="num">${score.units.toFixed(2)}</td><td class="num">${score.returnOnStake == null ? '–' : pct(score.returnOnStake)}</td></tr>`).join('');
+    $('reviewNote').textContent = result.quoted
+      ? `Skipped ${result.skipped} priced rounds. One unit per simulated bet. ${result.commissionPct == null ? 'Return before exchange fees.' : `Return after ${result.commissionPct}% commission on winnings.`}`
+      : 'New rounds are priced only when a pre-result quote can be matched. Older rounds without quotes do not enter this review.';
+    const paper = result.currentPaper;
+    const modelPrices = result.modelPrices;
+    $('modelPriceNote').hidden = modelPrices?.bestReturn == null;
+    $('modelPriceNote').textContent = modelPrices?.bestReturn == null ? '' :
+      `Card model: ${modelPrices.positiveRounds} of ${result.quoted} priced rounds offered positive expected value. Best estimated return ${pct(modelPrices.bestReturn)}.`;
+    const reasonLabels = {
+      'capture-gap': 'capture gap', 'batched-results': 'results arrived together', 'ambiguous-market': 'market could not be matched',
+      'expired-quote': 'price expired', 'unreadable-clock': 'clock unreadable', 'no-open-price': 'no usable open price', unknown: 'reason unavailable',
+    };
+    const misses = Object.entries(result.quoteMissReasons || {}).filter(([, count]) => count > 0);
+    $('quoteMissNote').hidden = !misses.length;
+    $('quoteMissNote').textContent = misses.length
+      ? 'Missing prices · ' + misses.map(([reason, count]) => `${reasonLabels[reason]} (${count})`).join(' · ')
+      : '';
+    const current = paper?.action === 'pick'
+      ? `Current paper pick: Player ${paper.number} at ${paper.price}`
+      : paper?.reason || 'Waiting for a fresh quote';
+    const evidence = result.paperEvidence;
+    const assessment = evidence.lowerReturn == null
+      ? `${evidence.bets} of 100 recent paper bets scored toward the Auto-click minimum`
+      : `estimated lower paper return ${pct(evidence.lowerReturn)}`;
+    const sample = result.quoted < 100 ? `${result.quoted} of 100 priced rounds collected. ` : '';
+    const continuity = evidence.roundsSinceGap < 20 ? `${evidence.roundsSinceGap} of 20 uninterrupted rounds collected. ` : '';
+    $('paperNote').textContent = `${current}. ${sample}${continuity}${assessment}.`;
+    const skipLabels = { collecting: 'collecting priced rounds', continuity: 'rebuilding uninterrupted history', evidence: 'historical threshold not met',
+      unavailable: 'price unavailable', price: 'price below threshold', model: 'price below card-model break-even', unknown: 'reason unavailable' };
+    const skips = Object.entries(result.paperSkips || {}).filter(([, count]) => count > 0);
+    $('paperSkips').hidden = !skips.length;
+    $('paperSkips').textContent = 'Paper skips · ' + skips.map(([key, count]) => `${skipLabels[key]} (${count})`).join(' · ');
+  } catch {
+    if (reviewTotal === total) {
+      reviewTotal = null;
+      $('reviewRows').innerHTML = '<tr><td colspan="4">Recorded odds review unavailable.</td></tr>';
+    }
+  }
+}
+
+window.desktop.onState(s => {
+  $('offline').classList.toggle('hidden', !!s);
+  $('ui').classList.toggle('hidden', !s);
+  if (s) { render(s); loadReview(s.reviewRevision); }
+  else reviewTotal = null;
+});
+$('train').onclick = async () => {
+  const b = $('train');
+  b.disabled = true; b.textContent = 'Retraining…';
+  await window.desktop.retrain();
+  b.textContent = 'Retrained ✓';
+  clearTimeout(btnTimer);
+  btnTimer = setTimeout(() => { b.disabled = false; b.textContent = 'Retrain now'; }, 1500);
+};
+
+function render(s) {
+  const c = s.calc;
+  if (!c) {
+    $('vsSum').innerHTML = '<tr><td colspan="7" class="muted">Working out the predictions…</td></tr>';
+    $('labT').innerHTML = '<tr><td colspan="7" class="muted">Training…</td></tr>';
+    return;
+  }
+  const win = s.win || {}, odds = s.odds;
+  // ---- predicted vs real
+  $('oddsNote').textContent = odds
+    ? `The tables below use a fixed Back-odds scenario (last read ${clock(s.oddsAt)}): ` + PLAYERS.map(p => `P${p} ${odds[p]}`).join(', ')
+      + '. At those odds a bet returns on average: ' + PLAYERS.map(p => `P${p} ${((win[p] * odds[p] - 1) * 100).toFixed(1)}%`).join(', ') + ' of the stake.'
+    : "Money figures appear once the table's odds have been read (open V-32 Cards while betting is open).";
+  $('vsN').textContent = c.scored > 1 ? `${(c.scored - 1).toLocaleString()} rounds scored` : '';
+  const main = c.bt[0];
+  if (main && main.picks) {
+    $('vsWin').textContent = pct(main.hitRate);
+    $('vsWinSub').textContent = `Same ${main.hits} · different ${main.picks - main.hits} of ${main.picks} rounds · by chance ${pct(main.chance)}`;
+    if (odds) {
+      $('vsMoney').textContent = signed(main.net * 100);
+      $('vsMoney').className = 'v ' + (main.net > 0 ? 'pos' : main.net < 0 ? 'neg' : '');
+      $('vsMoneySub').textContent = `₹${(main.picks * 100).toLocaleString('en-IN')} bet in all · on average it would be ${signed(main.fairNet * 100)}`;
+    } else { $('vsMoney').textContent = '–'; $('vsMoney').className = 'v'; $('vsMoneySub').textContent = 'Table odds not read yet.'; }
+  } else { $('vsWin').textContent = '–'; $('vsMoney').textContent = '–'; $('vsWinSub').textContent = 'Waiting for rounds.'; $('vsMoneySub').textContent = ''; }
+  const range = b => { const sd = Math.sqrt(b.chance * (1 - b.chance) / b.picks); return [Math.max(0, b.chance - 2 * sd), Math.min(1, b.chance + 2 * sd)]; };
+  $('vsSum').innerHTML = c.bt.map(b => {
+    if (!b.picks) return `<tr><td>${esc(b.name)}</td><td colspan="6" class="muted">–</td></tr>`;
+    const [lo, hi] = range(b), inside = b.hitRate >= lo && b.hitRate <= hi;
+    return `<tr><td>${esc(b.name)}</td><td class="num">${b.hits}</td><td class="num">${b.picks - b.hits}</td><td class="num">${pct(b.hitRate)}</td><td class="num">${pct(b.chance)}</td>`
+      + `<td class="${inside ? '' : 'no'}" title="${inside ? 'Within normal luck' : 'Outside normal luck: check for gaps, or wait for more rounds'}">${pct(lo)}–${pct(hi)}${inside ? '' : ' ⚠'}</td>`
+      + `<td class="num ${b.net > 0 ? 'ok' : b.net < 0 ? 'no' : ''}">${b.net == null ? '–' : signed(b.net * 100)}</td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="muted">Waiting for rounds.</td></tr>';
+
+  // ---- model lab
+  const res = c.lab || [];
+  $('labInfo').textContent = `Trained on the ${c.real.toLocaleString()} rounds captured from your game · ${Math.round(c.ms)} ms · last trained ${clock(c.at)}. It retrains by itself on every new round.${odds ? '' : " Money columns appear once the table's odds have been read."}`;
+  const scored = res[0] && res[0].rounds;
+  const v = $('verdict');
+  if (!scored) { $('labT').innerHTML = '<tr><td colspan="7" class="muted">Waiting for rounds.</td></tr>'; v.classList.add('hidden'); return; }
+  v.classList.remove('hidden');
+  const best = res.slice(1).reduce((a, b) => (b.vsExact > a.vsExact ? b : a));
+  if (best.z > 2.5 && scored >= 300) {
+    v.className = 'verdict edge';
+    v.textContent = `${best.name} beats the 32-card math by ${(best.vsExact * 100).toFixed(1)} points (z ${best.z.toFixed(1)}) over ${scored.toLocaleString()} rounds. If this holds with more rounds and no capture gaps, the real game isn't dealing like a fair shuffle. Keep capturing before trusting it.`;
+  } else {
+    v.className = 'verdict';
+    v.textContent = `No model beats the 32-card math. Best learned model: ${best.name}, ${best.vsExact >= 0 ? '+' : '−'}${Math.abs(best.vsExact * 100).toFixed(1)} points (z ${best.z.toFixed(1)}, within normal luck). The best prediction is still Player ${res[0].nextPick} at ${pct(res[0].next[res[0].nextPick])}.`
+      + (scored < 300 ? ` Only ${scored} rounds scored so far, so the numbers will keep moving.` : '');
+  }
+  $('labT').innerHTML = res.map((m, k) => {
+    const bar = PLAYERS.map(p => `<i data-n="${p}" style="width:${(m.next[p] * 100).toFixed(1)}%"></i>`).join('');
+    const vs = k === 0 ? '<small class="muted">baseline</small>' : `${m.vsExact >= 0 ? '+' : '−'}${Math.abs(m.vsExact * 100).toFixed(2)} pts <small class="muted">z ${m.z.toFixed(1)}</small>`;
+    return `<tr title="${esc(m.about)}"><td>${esc(m.name)}</td><td>${ball(m.nextPick)} <small>${pct(m.next[m.nextPick])}</small><span class="probbar">${bar}</span></td>`
+      + `<td class="num">${pct(m.hitRate)}</td><td class="${k && m.z > 2.5 ? 'ok' : k && m.z < -2.5 ? 'no' : ''}">${vs}</td><td class="num">${m.logScore == null ? '–' : m.logScore.toFixed(3)}</td>`
+      + `<td class="num ${m.net > 0 ? 'ok' : m.net < 0 ? 'no' : ''}">${m.net == null ? '–' : money100(m.net)}</td>`
+      + `<td>${m.valueBets == null ? '–' : m.valueBets ? `${m.valueBets.toLocaleString()} <small class="muted">bets</small> <span class="${m.valueNet > 0 ? 'ok' : 'no'}">${money100(m.valueNet)}</span>` : '<small class="muted">none (never worth it)</small>'}</td></tr>`;
+  }).join('');
+}
+</script>
+</body></html>

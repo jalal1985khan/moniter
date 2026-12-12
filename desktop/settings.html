@@ -1,0 +1,58 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Server settings</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+:root{color-scheme:dark;--bg:#0e1319;--card:#151c25;--line:#273241;--text:#e7ecf1;--muted:#93a1b0;--accent:#5b9bff;--bad:#ef7b7a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,system-ui,sans-serif;padding:22px}
+h1{font-size:18px;margin:0 0 4px}p{color:var(--muted);margin:0 0 16px}
+.modes{display:flex;gap:8px;margin-bottom:14px}
+.modes label{flex:1;border:1px solid var(--line);border-radius:8px;padding:10px;cursor:pointer;background:var(--card)}
+.modes label:has(input:checked){border-color:var(--accent)}
+.modes small{display:block;color:var(--muted);font-size:12px}
+label.f{display:block;margin:0 0 12px}label.f span{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+input[type=text],input[type=number]{width:100%;padding:8px 10px;border-radius:6px;border:1px solid var(--line);background:#0b1016;color:var(--text);font:inherit}
+.row{display:flex;gap:10px}.row>*{flex:1}
+.hint{font-size:12px;color:var(--muted);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;margin:4px 0 14px}
+code{font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.err{color:var(--bad);min-height:20px;margin-bottom:8px}
+button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:9px 18px;font:inherit;font-weight:600;cursor:pointer}
+[hidden]{display:none!important}
+</style></head>
+<body>
+<h1>Round sync</h1>
+<p>The game and your history run on this Mac. Choose where to send captured rounds.</p>
+<form id="f">
+  <div class="modes">
+    <label><input type="radio" name="mode" value="local"> <b>This Mac only</b><small>Keep rounds on this computer</small></label>
+    <label><input type="radio" name="mode" value="ssh"> <b>SSH tunnel</b><small>Recommended for a remote server</small></label>
+    <label><input type="radio" name="mode" value="url"> <b>Direct address</b><small>Server API or your own tunnel</small></label>
+  </div>
+  <div id="ssh">
+    <label class="f"><span>Server (user@host)</span><input type="text" name="sshTarget" placeholder="monitor@203.0.113.5" autocomplete="off" spellcheck="false"></label>
+    <div class="row">
+      <label class="f"><span>SSH port</span><input type="number" name="sshPort" min="1" max="65535"></label>
+      <label class="f"><span>Monitor port</span><input type="number" name="port" min="1" max="65535"></label>
+    </div>
+    <div class="hint">Uses your SSH key (no password prompts). Check it works first in Terminal:<br><code>ssh user@host echo ok</code></div>
+  </div>
+  <div id="url" hidden>
+    <label class="f"><span>Server API address</span><input type="text" name="url" placeholder="http://localhost:4331" spellcheck="false"></label>
+  </div>
+  <div class="err" id="err"></div>
+  <button type="submit">Save settings</button>
+</form>
+<script>
+const f = document.getElementById('f');
+const sync = () => { const m = f.mode.value; document.getElementById('ssh').hidden = m !== 'ssh'; document.getElementById('url').hidden = m !== 'url'; };
+window.desktop.getConfig().then(c => {
+  f.mode.value = c.mode; f.sshTarget.value = c.sshTarget || ''; f.sshPort.value = c.sshPort; f.port.value = c.port; f.url.value = c.url;
+  sync();
+});
+f.addEventListener('change', sync);
+f.addEventListener('submit', async e => {
+  e.preventDefault();
+  const r = await window.desktop.saveConfig({ mode: f.mode.value, sshTarget: f.sshTarget.value.trim(), sshPort: f.sshPort.value, port: f.port.value, url: f.url.value.trim() });
+  document.getElementById('err').textContent = r.ok ? '' : r.error;
+});
+</script>
+</body></html>
