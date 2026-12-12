@@ -57,7 +57,7 @@
   // ---------------------------------------------------------------- settings
   const form = $('settingsForm');
   function openSettings() {
-    const s = (S && S.settings) || {budget: '', lossLimit: '', profitTarget: 0, timeLimitMin: 60, newestSide: 'auto', alarmSound: true, autoReconnect: true, autoOpenGame: true, autoClick: false, autoClickNumber: 'auto', autoClickAmount: '', autoClickPauseAfterLoss: false, autoClickDualBet: false, autoClickSmartStreak: false, autoClickSmartStreakTrigger: 3, autoClickSmartStreakMult: 10};
+    const s = (S && S.settings) || {budget: '', lossLimit: '', profitTarget: 0, timeLimitMin: 60, newestSide: 'auto', alarmSound: true, autoReconnect: true, autoOpenGame: true, autoClick: false, autoClickNumber: 'auto', autoClickAmount: '', autoClickPauseAfterLoss: false, autoClickSmartStreak: false, autoClickSmartStreakTrigger: 3, autoClickSmartStreakMult: 10};
     for (const k of ['budget', 'lossLimit', 'profitTarget', 'timeLimitMin', 'newestSide']) form.elements[k].value = s[k];
     form.elements.alarmSound.checked = s.alarmSound !== false;
     form.elements.autoReconnect.checked = s.autoReconnect !== false;
@@ -66,7 +66,6 @@
     form.elements.autoClickNumber.value = s.autoClickNumber || 'auto';
     form.elements.autoClickAmount.value = s.autoClickAmount > 0 ? s.autoClickAmount : '';
     form.elements.autoClickPauseAfterLoss.checked = s.autoClickPauseAfterLoss === true;
-    form.elements.autoClickDualBet.checked = s.autoClickDualBet === true;
     form.elements.autoClickSmartStreak.checked = s.autoClickSmartStreak === true;
     form.elements.autoClickSmartStreakTrigger.value = String(s.autoClickSmartStreakTrigger || 3);
     form.elements.autoClickSmartStreakMult.value = s.autoClickSmartStreakMult != null ? s.autoClickSmartStreakMult : 10;
@@ -85,7 +84,6 @@
     body.autoClickNumber = form.elements.autoClickNumber.value;
     body.autoClickAmount = form.elements.autoClickAmount.value;
     body.autoClickPauseAfterLoss = form.elements.autoClickPauseAfterLoss.checked;
-    body.autoClickDualBet = form.elements.autoClickDualBet.checked;
     body.autoClickSmartStreak = form.elements.autoClickSmartStreak.checked;
     body.autoClickSmartStreakTrigger = Number(form.elements.autoClickSmartStreakTrigger.value || 3);
     body.autoClickSmartStreakMult = Number(form.elements.autoClickSmartStreakMult.value || 10);
@@ -544,7 +542,7 @@
       const st = Math.min(P.nextStake, P.balance);
       const ch = P.nextChosen;
       const why = ch ? (ch.hitRate == null ? ` · Auto: ${ch.method} (fewer than 30 rounds captured yet)` : ` · Auto chose ${ch.method}: ${pct(ch.hitRate)} over your last ${ch.rounds} rounds`) : '';
-      $('pracNextSub').textContent = (P.nextOdds ? `${money(st)} at ${P.nextOdds} (read from the table) · pays ${money(st * (P.nextOdds - 1))} if it wins` : `${money(st)} · void unless the table's odds are read before the round ends`) + why;
+      $('pracNextSub').textContent = (P.nextOdds ? `${money(st)} at ${P.nextOdds} (read from the table) · pays ${money(st * (P.nextOdds - 1))} if it wins` : `${money(st)} · waiting for odds matched to this round`) + why;
     } else { $('pracNext').textContent = 'Off'; $('pracNextSub').textContent = STOP_TEXT[P.stopped] || ''; }
     const net = P.balance - P.startBalance;
     $('pracBal').textContent = money(P.balance);
@@ -560,7 +558,7 @@
       emptyText: 'The pretend balance is charted here round by round.',
       tipFor: i => [[money(pts[i].y), 'pretend balance'], [sgnMoney(pts[i].y - P.startBalance), 'net'], [`after round ${pts[i].x}`, '']]});
     $('pracBets').innerHTML = P.bets.slice(-12).reverse().map(b => b.void
-      ? `<tr><td>${clockT(b.t)}</td><td>${b.round || '–'}</td><td>${ball(b.pick)}</td><td>${ball(b.result)}</td><td colspan="3" class="muted">void – ${b.void === 'odds' ? "table odds weren't read" : 'capture gap before this round'}</td></tr>`
+      ? `<tr><td>${clockT(b.t)}</td><td>${b.round || '–'}</td><td>${ball(b.pick)}</td><td>${ball(b.result)}</td><td colspan="3" class="muted">void – ${b.void === 'odds' ? "no matching pre-result odds" : 'capture gap before this round'}</td></tr>`
       : `<tr><td>${clockT(b.t)}</td><td>${b.round || '–'}</td><td>${ball(b.pick)}${b.by ? ` <small class="muted">${esc(b.by)}</small>` : ''}</td><td>${ball(b.result)}</td><td>${money(b.stake)}${b.odds ? ` <small class="muted">@ ${b.odds}</small>` : ''}</td><td class="${b.win ? 'ok' : 'no'}">${b.win ? '✓ ' : '✗ '}${sgnMoney(b.change)}</td><td>${money(b.balance)}</td></tr>`).join('')
       || '<tr><td colspan="7" class="muted">No rounds yet.</td></tr>';
   }
@@ -573,7 +571,7 @@
     const num = $('acNumber').value, amt = Number($('acAmount').value.trim());
     if (!cur) {
       if (!(amt > 0)) return acShow('Enter the amount to bet (₹) first.', 'err');
-      if (!confirm(`Auto-click places REAL bets in the game: ${num === 'auto' ? 'the prediction pick from your captured rounds' : 'Player ' + num}, ₹${amt} every round until you disable it or a session limit is reached. Turn it on?`)) return;
+      if (!confirm(`Auto-click places REAL bets in the game: ${num === 'auto' ? 'a qualifying history-based pick (may skip rounds)' : num === 'prediction' ? 'the prediction pick from your captured rounds' : 'Player ' + num}, ₹${amt} every round until you disable it or a session limit is reached. Turn it on?`)) return;
     }
     const r = await post('/api/autoclick/toggle', { enabled: !cur, number: num, amount: amt || null });
     if (!r.ok) acShow(r.error, 'err');
@@ -583,7 +581,7 @@
   $('acClickNow').onclick = async () => {
     const num = $('acNumber').value, amt = Number($('acAmount').value.trim());
     if (!(amt > 0)) return acShow('Enter the amount to bet (₹) first.', 'err');
-    if (!confirm(`This places a REAL bet now: ${num === 'auto' ? 'the prediction pick' : 'Player ' + num}, ₹${amt}. Continue?`)) return;
+    if (!confirm(`This places a REAL bet now: ${num === 'auto' ? 'the history-based pick' : num === 'prediction' ? 'the prediction pick' : 'Player ' + num}, ₹${amt}. Continue?`)) return;
     acShow('Placing the bet in the game…', 'muted');
     const r = await post('/api/click', { number: num, amount: amt });
     acShow(r.ok ? `✓ Bet confirmed in My Bet: Player ${r.player} at ${r.detail && r.detail.odds}, ₹${r.amount}.` : `⚠ ${r.error}${acSeen(r)}`, r.ok ? 'pos' : 'err');
@@ -592,7 +590,7 @@
     const ac = S && S.autoClick;
     const enabled = !!(ac && ac.enabled);
     const waiting = !!(ac && ac.waitingForPrediction && ac.pauseAfterLoss);
-    $('acState').textContent = waiting ? 'Paused after loss · waiting for a prediction match' : enabled ? `Active · ${ac.number === 'auto' ? 'prediction pick' : 'P' + ac.number} @ ₹${ac.amount}` : 'Off';
+    $('acState').textContent = waiting ? 'Paused after loss · waiting for a prediction match' : enabled ? `Active · ${ac.number === 'auto' ? 'history-based pick' : ac.number === 'prediction' ? 'prediction pick' : 'P' + ac.number} @ ₹${ac.amount}` : 'Off';
     $('acState').className = waiting ? 'warn' : enabled ? 'pos' : 'muted';
     $('acToggle').textContent = enabled ? '■ Disable auto-click' : '▶ Enable auto-click';
     $('acToggle').className = enabled ? 'danger' : 'primary';
@@ -719,7 +717,7 @@
         const p = r.preds;
         return `<tr><td>${dateTimeT(r.t)}</td><td>${r.round || '–'}${r.gap ? ' <span class="muted">(after gap)</span>' : ''}</td><td>${ball(r.n)}</td>`
           + (p ? pCell(p.auto, r.n, ` <small class="muted">${esc(p.autoMethod)}</small>`) + pCell(p.hot, r.n) + pCell(p.rep, r.n) + pCell(p.pat, r.n) + `<td>${hitBadge(r.n === 11)}</td>`
-            : '<td colspan="5" class="muted">First round (no prior data)</td>')
+            : '<td colspan="5" class="muted">No continuous history available</td>')
           + '</tr>';
       }).join('') || '<tr><td colspan="8" class="muted">No older rounds match this date range.</td></tr>';
       const total = data.total || 0;
@@ -827,7 +825,7 @@
       ['Time limit', st.timeLimitMin ? st.timeLimitMin + ' min' : 'none'],
       ['Alarm sound', st.alarmSound ? 'on' : 'off'],
       ['Auto-reconnect', st.autoReconnect !== false ? `on${S.capture.reconnects ? ` · ${S.capture.reconnects} since capture started` : ''}` : 'off'],
-      ['Auto-click in game', st.autoClick ? `on (${st.autoClickNumber === 'auto' ? 'Auto' : 'P' + st.autoClickNumber} @ ₹${st.autoClickAmount})` : 'off'],
+      ['Auto-click in game', st.autoClick ? `on (${st.autoClickNumber === 'auto' ? 'History' : st.autoClickNumber === 'prediction' ? 'Prediction' : 'P' + st.autoClickNumber} @ ₹${st.autoClickAmount})` : 'off'],
     ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('') : '<span>Not set yet</span><span><button onclick="document.getElementById(\'openSettings\').click()">Set limits</button></span>';
 
     // Session

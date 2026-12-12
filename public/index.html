@@ -254,7 +254,8 @@ label.f small{color:var(--muted)}
       <div class="grid2" style="gap:8px;margin-bottom:10px">
         <label class="f">Number
           <select id="acNumber">
-            <option value="auto">Prediction pick (from your captured rounds)</option>
+            <option value="auto">History-based (may skip)</option>
+            <option value="prediction">Prediction-based (every round)</option>
             <option value="8">Player 8</option>
             <option value="9">Player 9</option>
             <option value="10">Player 10</option>
@@ -495,8 +496,7 @@ label.f small{color:var(--muted)}
         <input name="autoClickAmount" type="number" min="1" step="any" placeholder="e.g. 100">
       </label>
     </div>
-    <label class="row" style="font-size:13px;align-items:flex-start"><input name="autoClickPauseAfterLoss" type="checkbox" style="width:auto;flex:0 0 auto;margin-top:3px"> <span><b>After any losing bet, pause auto-click</b><small style="display:block">Resume on the next round after the auto-prediction matches a captured result. This waits for a hit; it cannot predict or improve the odds.</small></span></label>
-    <label class="row" style="font-size:13px;align-items:flex-start"><input name="autoClickDualBet" type="checkbox" style="width:auto;flex:0 0 auto;margin-top:3px"> <span><b>Dual-Bet: bet both Win (Back) &amp; Loss (Lay)</b><small style="display:block">Also places a Lay bet on the coldest player (excluding the predicted winner) in the same round.</small></span></label>
+    <label class="row" style="font-size:13px;align-items:flex-start"><input name="autoClickPauseAfterLoss" type="checkbox" style="width:auto;flex:0 0 auto;margin-top:3px"> <span><b>After any losing bet, pause auto-click</b><small style="display:block">Resumes after two prediction hits. If the last bet cannot be verified, check My Bet before re-enabling Auto-click.</small></span></label>
     <label class="row" style="font-size:13px;align-items:flex-start"><input name="autoClickSmartStreak" type="checkbox" style="width:auto;flex:0 0 auto;margin-top:3px"> <span><b>Smart 11-streak (boosted bet on 2nd/3rd 11, then 10 after 11)</b><small style="display:block">Waits if needed, places boosted bet on your chosen 11th streak round, then resets to base amount and watches 10 after 11.</small></span></label>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:4px 0 8px">
       <label class="f">Trigger boosted bet on

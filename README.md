@@ -23,7 +23,7 @@ Needs Node.js 18+ and Google Chrome (or Microsoft Edge).
 ```bash
 cd v32-monitor
 npm install      # first time only
-npm start        # opens http://localhost:4330
+npm start        # opens http://localhost:4331
 ```
 
 ## Use it
@@ -91,7 +91,7 @@ edge if it stays clearly ahead (z above 2.5) over many rounds; on a fair game no
 
 ```mermaid
 flowchart TD
-  U([You]) -->|1. Settings: budget, stop-loss,<br/>profit target, time limit| D[Dashboard<br/>localhost:4330]
+  U([You]) -->|1. Settings: budget, stop-loss,<br/>profit target, time limit| D[Dashboard<br/>localhost:4331]
   U -->|2. Game address + Start capture| D
   D -->|POST /api/start| S[Monitor server<br/>server.js]
   S -->|opens| C[Chrome window<br/>your login is kept]

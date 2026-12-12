@@ -137,3 +137,6 @@ Verification covers tests/positions.test.js, tests/edge-betting.test.js and test
 
 ### Release verification for combinations
 Updated lib/clicker.js to preserve the observed cutoff reason when the capture poll wins the race. Refreshed and verified the ad hoc signature of the 1.0.7 Mac build. Serial suite reported 162/164 with the unrelated untracked overlay animation test and its parent failing. All six overlay checks passed in isolation. Browser cutoff test passed in the serial run. No production deployment or live receipt verification. Next step is to deploy both main branches on the confirmed host and verify readiness before installing the matching desktop.
+
+## Main branch release follow-up
+Included the remaining public dashboard changes, design metadata, Mac documentation and overlay tests. JavaScript syntax checked. The production readiness endpoint responded but SSH timed out. Verify both deployed Git revisions before restarting the service.
