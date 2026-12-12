@@ -39,6 +39,10 @@ test('activity journal shows waits, holds, errors, stale updates and verified re
     await send({action:{at:Date.now(),round:'ROUND1',failed:true,error:'<img src=x> Failed'}});
     assert.equal(await activity.locator('strong').innerText(),'Error');
     assert.equal(await activity.locator('img').count(),0);
+    await send({action:{at:Date.now(),round:'ROUND1',skipped:true,error:'Backend approval expired. No bet submitted.'}});
+    assert.equal(await activity.locator('strong').innerText(),'Skipped');
+    await send({round:'ROUND2',action:{at:Date.now()+1,round:'ROUND1',skipped:true,error:'Round changed during preparation.'}});
+    assert.match(await activity.locator('ol').innerText(),/Skipped · Round changed during preparation/);
     await send({phase:'receipt'});
     assert.equal(await activity.locator('strong').innerText(),'Verifying');
     await send({action:{at:Date.now(),round:'ROUND1',ok:true,number:11,amount:25}});

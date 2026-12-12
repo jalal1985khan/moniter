@@ -69,6 +69,19 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     const concurrent = await Promise.all([claim(), claim()]);
     assert.equal(concurrent.filter(d => d.claimed && d.shouldBet).length, 1);
     assert.match(concurrent.find(d => !d.shouldBet).reason, /claimed/);
+    const report = await request('auto-click/diagnostics');
+    assert.deepEqual(report.events.map(e => e.outcome).sort(), ['claimed','preview','review','review','skip']);
+    assert.equal(report.blockedRequests.length,1);
+    assert.match(report.blockedRequests[0].reason,/claimed/);
+    assert.ok(report.events.every(e => e.strategy === 'prediction' && e.round === round));
+    assert.ok(!JSON.stringify(report).includes(held.backendHold));
+    const url = 'http://127.0.0.1:' + api.address().port + '/v1/auto-click/diagnostics';
+    assert.equal((await fetch(url)).status,401);
+    const other = 'c'.repeat(64);
+    await pool.query('INSERT INTO monitor_accounts VALUES ($1,$2)',
+      [randomUUID(),createHash('sha256').update(other).digest('hex')]);
+    const isolated = await fetch(url,{headers:{Authorization:'Bearer '+other}});
+    assert.deepEqual((await isolated.json()).events,[]);
     await pool.query('UPDATE monitor_import_documents SET payload=payload WHERE account_id=$1',[accountId]);
     assert.equal((await decision()).reviewReceipt,true);
     await assert.rejects(request('auto-click/review',review),/changed/);

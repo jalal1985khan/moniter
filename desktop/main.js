@@ -351,7 +351,8 @@ function activitySnapshot(st) {
     lastAcceptedAt, observationIssue, sessionIssue, decisionStarted, phase: ac.phase,
     action: action && { at: action.at, round: action.round, ok: action.ok,
       note: action.note, error: action.error?.slice(0, 350), stop: action.stopReason, number: action.number,
-      amount: action.amount, side: action.side, attempted: !!action.detail, failed: action.failed },
+      amount: action.amount, side: action.side, attempted: !!action.detail?.attempted, skipped: action.skipped || action.detail?.skipped,
+      failed: action.failed || (!!action.detail && !action.ok && !action.detail.skipped) },
   };
 }
 

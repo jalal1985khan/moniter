@@ -1019,10 +1019,24 @@ function createMonitor({
           amt <= 0 || !['back', 'lay'].includes(side) || !Number.isFinite(price) || price <= 1) {
         throw new Error('Invalid or mismatched backend decision.');
       }
-      const submissionTimeLeft = () => current() && market?.round === roundKey &&
-        !settings.autoClickReceiptHold ? Math.max(0, expiresAt - Date.now()) : 0;
-      if (!submissionTimeLeft()) throw new Error('Backend decision expired or market changed.');
+      const submissionTimeLeft = () => {
+        const now = Date.now();
+        if (capture.round !== roundKey) submissionTimeLeft.reason = 'Round changed.';
+        else if (!current()) submissionTimeLeft.reason = 'Session, capture, settings or results changed.';
+        else if (market?.round !== roundKey) submissionTimeLeft.reason = 'Live market no longer matches the approved round.';
+        else if (settings.autoClickReceiptHold) submissionTimeLeft.reason = 'Previous receipt needs review.';
+        else if (now >= expiresAt) submissionTimeLeft.reason =
+          `Backend approval expired. Observation age ${now - observation.observedAt} ms, validity ${expiresAt - observation.observedAt} ms.`;
+        else return expiresAt - now;
+        return 0;
+      };
+      // A bound claim is consumed even when it arrives too late to use.
       lastAutoClickRound = roundKey;
+      if (!submissionTimeLeft()) {
+        lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, skipped: true,
+          error: submissionTimeLeft.reason + ' No bet submitted.' };
+        return;
+      }
       await executePlay({ num, amt, side, submissionTimeLeft, roundKey, minimumOdds, maximumOdds,
         generation, betSession, afterRoundCount, cutoff, observedAt: observation.observedAt });
     } catch (error) {

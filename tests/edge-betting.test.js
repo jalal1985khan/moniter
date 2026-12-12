@@ -1532,3 +1532,42 @@ test('desktop executes only a bound API approval, once, without local timing, st
     }
   });
 });
+
+test('final market checks explain pre-submit skips without attempting a click', async () => {
+  for (const [round,timer,reason] of [['R1',5,/5s cutoff/],['R2',20,/Round changed/],['R1',null,/Cannot read/]]) {
+    const {frame} = makeFakeGameFrame({round,timer});
+    let attempts = 0;
+    const result = await Clicker.executeClick(frame,11,50,{odds:{back:RECORDED_BACK},
+      expectedRound:'R1',submissionTimeLeft:()=>1500,beforeSubmit:()=>attempts++});
+    assert.equal(attempts,0);
+    assert.equal(result.skipped,true,result.error);
+    assert.equal(result.attempted,false);
+    assert.match(result.error,reason);
+  }
+});
+
+test('expired backend claim records the observation age once without opening a slip', async t => {
+  const dataDir = tmpDir();
+  const settings = {autoClick:true,autoClickNumber:'11',autoClickAmount:25,budget:500,lossLimit:100};
+  const session = {active:true,remoteId:'demo',startedAt:123,startBalance:500,balance:500,settings};
+  for (const [name,value] of Object.entries({settings,session})) {
+    fs.writeFileSync(path.join(dataDir,name+'.json'),JSON.stringify(value));
+  }
+  let calls = 0;
+  const monitor = createMonitor({port:0,dataDir,embedded:{page:()=>({}),close(){}},
+    backendPlay: async ({observedAt,round,sessionId}) => {
+      calls++;
+      return {shouldBet:true,claimed:true,round,sessionId,observedAt,number:11,amount:25,
+        side:'back',minimumOdds:2,cutoff:5,expiresAt:observedAt+3000};
+    }});
+  t.after(async()=>{await monitor.close();fs.rmSync(dataDir,{recursive:true,force:true});});
+  const request = {round:'R123',observedAt:Date.now()-4000,sessionId:'demo'};
+  monitor.onSnapshot({round:request.round,results:[11,11,9,8,11],timer:20,balance:500,odds:{back:RECORDED_BACK,lay:RECORDED_LAY}});
+  await monitor.playObservation(request);
+  await monitor.playObservation(request);
+  const action = monitor.state().autoClick.lastAction;
+  assert.equal(calls,1);
+  assert.equal(action.skipped,true);
+  assert.match(action.error,/Observation age .*validity 3000 ms/);
+  assert.equal(monitor.state().autoClick.receiptHold,false);
+});

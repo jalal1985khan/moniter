@@ -77,6 +77,7 @@
       if (a.ok && a.number) return ['Confirmed', (a.side === 'lay' ? 'Lay' : 'Back') + ' P' + a.number + ' · ₹' + a.amount + ' · Waiting for result.','good'];
       if (a.stop) return ['Stopped',a.error || 'Session limit reached.','warn'];
       if (a.error) {
+        if (a.skipped && !a.attempted && !a.failed) return ['Skipped',a.error,'warn'];
         if (a.failed || a.attempted || /failed|unavailable|invalid or mismatched|expired|timed out|timeout|backend answered/i.test(a.error)) return ['Error',a.error,'error'];
         return [s.waiting || /paused/i.test(a.error) ? 'Paused' : /waiting/i.test(a.error) ? 'Waiting' : 'Skipped',a.error,'warn'];
       }
@@ -107,6 +108,10 @@
       log('Retrying', 'Could not sync the backend session.', next.round);
     if (next?.lastAcceptedAt && (!state?.lastAcceptedAt || state.observationIssue))
       log('Connected', 'Backend accepted the game reading.', next.round, next.lastAcceptedAt);
+    // A new round can arrive while the previous slip is being checked.
+    const action = next?.action;
+    if (action?.skipped && action.round !== next.round && action.at !== state?.action?.at)
+      log('Skipped', action.error, action.round, action.at);
     initialized = true;
     state = next;
     render();
