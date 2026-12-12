@@ -3,6 +3,7 @@
 // against the budget, stop-loss, profit target and time limit you set. It never bets or types; its only click is the game's Reconnect button after an inactivity disconnect (optional),
 // or bets in the game.
 const http = require('http');
+const { randomUUID } = require('node:crypto');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -76,6 +77,7 @@ function createMonitor({
   observationState = null,
   decideAutoClick = null,
   backendPlay = null,
+  backendReview = null,
 } = {}) {
   let settings = store.loadSettings();
   let rounds = store.loadRounds();
@@ -99,18 +101,34 @@ function createMonitor({
   let stripGapTiming = null;
   let context = null, stopping = false, gamePage = null, gameFrame = null;
   let clickInProgress = false, captureGeneration = 0;
-  const receiptHoldMessage = 'Auto-click paused: the last submission or its result could not be verified. Check My Bet before turning Auto-click off and back on.';
+  const receiptHoldMessage = backendPlay
+    ? 'Auto-click paused. Check My Bet, then choose Review previous bet in the sidebar.'
+    : 'Auto-click paused: the last submission or its result could not be verified. Check My Bet before turning Auto-click off and back on.';
   const betTracking = store.loadBetTracking();
-  function holdBetForReview(reason) {
+  function holdBetForReview(reason, receipt = null, backendHold = null) {
+    if (backendPlay) {
+      betTracking.review = { id: randomUUID(), reason, receipt, backendHold };
+      store.saveBetTracking(betTracking);
+    }
     settings ||= {};
     settings.autoClickReceiptHold = true;
     settings.autoClickReceiptHoldReason = reason;
     store.saveSettings(settings);
   }
   if (betTracking.submitting) {
-    holdBetForReview('interrupted-submission');
+    holdBetForReview('interrupted-submission', betTracking.submission);
+    delete betTracking.submission;
     betTracking.submitting = false;
     store.saveBetTracking(betTracking);
+  }
+  // Restore the journal first if the app closed between the two file writes.
+  if (backendPlay && betTracking.review) {
+    settings ||= {};
+    settings.autoClickReceiptHold = true;
+    settings.autoClickReceiptHoldReason = betTracking.review.reason;
+  } else if (backendPlay && settings?.autoClickReceiptHold) {
+    // Earlier versions kept the reason only. Never infer a receipt from the latest pick.
+    holdBetForReview(settings.autoClickReceiptHoldReason || 'unknown');
   }
   let lastAutoClickRound = null, lastAutoClickAction = settings?.autoClickReceiptHold
     ? { ok: false, error: receiptHoldMessage } : null, autoClicking = false;
@@ -159,6 +177,7 @@ function createMonitor({
       pastSessions: store.loadFinishedSessions().slice(-30).reverse(),
       practice, practiceMethods: [V32.AUTO, ...Object.keys(V32.SYSTEMS)], tableOdds,
       autoClick: {
+        phase: betTracking.submitting ? 'receipt' : autoClicking && clickInProgress ? 'preparing' : null,
         configured: !!settings?.autoClick,
         enabled: autoClickEnabled(),
         number: (settings && settings.autoClickNumber) || 'auto',
@@ -166,6 +185,7 @@ function createMonitor({
         pauseAfterLoss: !!(settings && settings.autoClickPauseAfterLoss),
         waitingForPrediction: autoClickWaitingForPrediction,
         receiptHold: !!settings?.autoClickReceiptHold,
+        review: betTracking.review || null,
         receiptHoldReason: settings?.autoClickReceiptHold ? settings.autoClickReceiptHoldReason : null,
         lastAction: lastAutoClickAction,
         lastConfirmedBet: lastConfirmedAutoBet,
@@ -194,10 +214,12 @@ function createMonitor({
       pendingConfirmedBets.push({number: Number(number), amount: Number(amount), side: betSide, afterRoundCount,
         ...(backendPlay ? { marketRound, observedAt } : usesRidersCard32() ? { marketRound: marketRound ?? null } : {})});
     } else if (result.unconfirmed || result.ok) {
-      holdBetForReview(result.ok ? 'unmatched-result' : 'unconfirmed-submission');
+      holdBetForReview(result.ok ? 'unmatched-result' : 'unconfirmed-submission',
+        betTracking.submission || { number, amount, side: betSide, marketRound, observedAt });
     }
     if (betTracking.submitting || result.ok) {
       betTracking.submitting = false;
+      delete betTracking.submission;
       store.saveBetTracking(betTracking);
     }
   }
@@ -772,13 +794,16 @@ function createMonitor({
     if (!page || stopping) return { ok: false, error: 'The game window is not open. Start capture first.' };
     if (clickInProgress) return { ok: false, error: 'A game action is already in progress.' };
     clickInProgress = true;
+    if (autoClicking) broadcast();
     try {
       const targetFrame = await Clicker.findGameFrame(page, gameFrame);
       if (!targetFrame) return { ok: false, error: 'The game frame could not be found in the browser window.' };
       return await Clicker.executeClick(targetFrame, number, amount, {
         odds: tableOdds, side, submissionTimeLeft, expectedRound, minimumOdds, maximumOdds, cutoff,
         beforeSubmit() {
+          if (backendPlay) betTracking.submission = { number, amount, side, marketRound: expectedRound, observedAt: Date.now() };
           betTracking.submitting = true;
+          broadcast();
           store.saveBetTracking(betTracking);
         },
       });
@@ -892,11 +917,56 @@ function createMonitor({
     }
   }
 
+  // Main-process only. The native confirmation is tied to the displayed hold
+  // and session, so a stale dialog cannot release a newer receipt.
+  async function resolveReview(id, outcome, sessionStartedAt) {
+    const review = betTracking.review;
+    if (!backendPlay || !review || review.id !== id || !settings?.autoClickReceiptHold ||
+        sessionStartedAt !== session?.startedAt || clickInProgress || autoClicking || betTracking.submitting ||
+        !['won', 'lost', 'void'].includes(outcome)) {
+      return { ok: false, error: 'The session or receipt changed. Review the current status again.' };
+    }
+    const backendHold = review.backendHold ?? null;
+    const ack = await backendReview?.({ id, outcome, backendHold });
+    if (ack?.conflict && backendHold && review === betTracking.review &&
+        ack.backendHold !== backendHold && /^[a-f0-9]{64}$/.test(ack.backendHold)) {
+      holdBetForReview('backend-review', null, ack.backendHold);
+      broadcast();
+    }
+    if (!ack?.ok || ack.review?.id !== id || ack.review.outcome !== outcome ||
+        ack.review.backendHold !== backendHold || review !== betTracking.review ||
+        sessionStartedAt !== session?.startedAt || !settings?.autoClickReceiptHold ||
+        clickInProgress || autoClicking || betTracking.submitting) {
+      return { ok: false, error: 'Review not confirmed. Auto-click remains paused. Check My Bet again.' };
+    }
+    const at = Date.now();
+    const lost = outcome === 'lost' && settings.autoClickPauseAfterLoss;
+    const next = { ...betTracking, lastReview: { ...review, outcome, at } };
+    delete next.review;
+    if (lost) next.lossAt = at;
+    const updated = { ...settings, autoClickReceiptHold: false,
+      autoClickWaitingForPrediction: !!(lost || autoClickWaitingForPrediction) };
+    delete updated.autoClickReceiptHoldReason;
+    store.saveSettings(updated);
+    store.saveBetTracking(next);
+    settings = updated;
+    Object.assign(betTracking, next);
+    delete betTracking.review;
+    autoClickWaitingForPrediction = updated.autoClickWaitingForPrediction;
+    // Do not submit on the market visible while the user was reviewing.
+    lastAutoClickRound = capture.round;
+    lastAutoClickAction = { ok: true, at, round: capture.round,
+      note: autoClickWaitingForPrediction ? 'Review saved. Waiting for two prediction hits.'
+        : 'Review saved. Waiting for the next round.' };
+    broadcast();
+    return { ok: true };
+  }
+
   // Called only after the observation endpoint acknowledges this device's snapshot.
   // The desktop checks response identity and cancels stale work, never selecting a bet.
   async function playObservation(observation, isCurrent = () => true) {
     const roundKey = observation.round;
-    if (!backendPlay || !embedded?.page() || autoClicking || clickInProgress ||
+    if (!backendPlay || settings?.autoClickReceiptHold || !embedded?.page() || autoClicking || clickInProgress ||
         !roundKey || lastAutoClickRound === roundKey || !session?.active || !settings) return;
     const generation = captureGeneration, betSession = session, config = settings;
     const afterRoundCount = rounds.length;
@@ -917,10 +987,14 @@ function createMonitor({
         resultGap: !!(observation.resultGap || pendingGapReason || capture.resultGapPending),
       });
       if (!current()) return;
+      if (decision?.reason === 'Check My Bet before resuming auto-click.' && !decision.reviewReceipt) {
+        lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false,
+          error: 'Server review pending. Update the backend to review the earlier wager.' };
+        return;
+      }
       if (decision?.reviewReceipt) {
-        holdBetForReview('unmatched-result');
-        pendingConfirmedBets.shift();
-        store.saveBetTracking(betTracking);
+        if (decision.backendHold) holdBetForReview('backend-review', null, decision.backendHold);
+        else holdBetForReview('unmatched-result', pendingConfirmedBets.shift());
         lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, error: receiptHoldMessage };
         return;
       }
@@ -952,7 +1026,7 @@ function createMonitor({
       await executePlay({ num, amt, side, submissionTimeLeft, roundKey, minimumOdds, maximumOdds,
         generation, betSession, afterRoundCount, cutoff, observedAt: observation.observedAt });
     } catch (error) {
-      lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, error: error.message };
+      lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, failed: true, error: error.message };
     } finally {
       autoClicking = false;
       broadcast();
@@ -1521,7 +1595,7 @@ function createMonitor({
         if (!r.ok) return json(400, r);
         const wasWaiting = autoClickWaitingForPrediction;
         const receiptHold = !!settings?.autoClickReceiptHold &&
-          !(embedded && !body.syncOnly && !settings.autoClick && r.settings.autoClick);
+          !(embedded && !backendPlay && !body.syncOnly && !settings.autoClick && r.settings.autoClick);
         settings = {...r.settings, autoClickReceiptHold: receiptHold,
           ...(receiptHold && settings.autoClickReceiptHoldReason ? {autoClickReceiptHoldReason: settings.autoClickReceiptHoldReason} : {}),
           autoClickWaitingForPrediction: wasWaiting && r.settings.autoClickPauseAfterLoss};
@@ -1593,7 +1667,7 @@ function createMonitor({
       }
       if (pathname === '/api/autoclick' || pathname === '/api/autoclick/toggle') {
         if (!settings) settings = store.loadSettings() || {};
-        const resumeAfterReview = body.enabled === true && !settings.autoClick && settings.autoClickReceiptHold;
+        const resumeAfterReview = !backendPlay && body.enabled === true && !settings.autoClick && settings.autoClickReceiptHold;
         if (body.enabled !== undefined) settings.autoClick = !!body.enabled;
         if (body.number !== undefined) settings.autoClickNumber = String(body.number);
         if (body.amount !== undefined) settings.autoClickAmount = Number(body.amount) > 0 ? Number(body.amount) : null;
@@ -1656,7 +1730,7 @@ function createMonitor({
     roundsFrom: (offset, limit) => rounds.slice(offset, offset + limit),
     gamePages: () => (context ? context.pages() : []), // For the end-to-end tests.
     clickNumberAndAmount: (num, amt) => clickGameNumberAndAmount(num, amt),
-    triggerAutoClick: checkAndTriggerAutoClick, playObservation,
+    triggerAutoClick: checkAndTriggerAutoClick, playObservation, resolveReview,
   };
 }
 

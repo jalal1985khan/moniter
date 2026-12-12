@@ -25,6 +25,7 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 button.primary:hover{filter:brightness(1.08)}
 button.danger{background:#3a2326;border-color:#5a3236;color:#ffd9d8}
 button:disabled{opacity:.45;filter:none}
+button.wide[hidden]{display:none}
 button.wide{display:block;width:100%;margin-top:8px}
 .kv{display:grid;grid-template-columns:1fr auto;gap:3px 10px;font-variant-numeric:tabular-nums;margin-top:10px}
 .kv span:nth-child(odd){color:var(--muted)}
@@ -89,6 +90,9 @@ button.wide{display:block;width:100%;margin-top:8px}
   <section class="group" aria-labelledby="acH">
     <div class="head"><h2 id="acH">Auto-click in game</h2><span class="tag muted" id="acState">Off</span></div>
     <p class="note" id="acMsg"></p>
+    <button id="reviewBet" class="wide" hidden>Review previous bet…</button>
+    <play-activity></play-activity>
+<script src="activity.js"></script>
   </section>
 
   <section class="group" aria-labelledby="limH">
@@ -112,6 +116,13 @@ $('show').onclick = () => act('show');
 $('startSession').onclick = () => act('sessionStart', {typedBalance: Number($('startBal').value) || null});
 $('endSession').onclick = () => act('sessionEnd');
 $('setBal').onclick = async () => { const r = await act('setBalance', {balance: $('manualBal').value}); if (r && r.ok) $('manualBal').value = ''; };
+$('reviewBet').onclick = async () => {
+  const review = S?.autoClick?.review;
+  if (!review) return;
+  $('reviewBet').disabled = true;
+  try { await act('reviewReceipt', {id: review.id}); }
+  finally { $('reviewBet').disabled = false; }
+};
 $('editLimits').onclick = () => act('editLimits');
 function render() {
   const on = !!S;
@@ -165,21 +176,27 @@ function render() {
   $('acState').textContent = ac.unavailable ? 'Unavailable' : receiptHold ? 'Check My Bet' : waiting ? 'Paused after loss' : enabled ? 'Active' : ac.configured ? 'Starts with a new session' : 'Off';
   $('acState').className = 'tag ' + (receiptHold || waiting ? 'warn' : enabled ? 'pos' : 'muted');
   const a = ac.lastAction;
+  $('reviewBet').hidden = !receiptHold || !ac.review;
   if (ac.unavailable) {
     showMsg('This backend has no automated real-money order submission.', 'muted');
   } else if (receiptHold) {
     const reasons = {
       'interrupted-submission': 'The app closed or restarted during a bet submission.',
       'unconfirmed-submission': 'The game did not confirm the last bet.',
+      'backend-review': 'An earlier server wager needs review. Check My Bet in the sidebar.',
       'unmatched-result': 'The monitor could not match the last confirmed bet to a result.',
     };
     const reason = reasons[ac.receiptHoldReason];
-    showMsg(`${reason ? reason + ' ' : ''}Check My Bet before turning Auto-click off and back on in Monitor settings.`, 'warn');
+    const bet = ac.review?.receipt;
+    const details = bet ? [bet.marketRound && 'Round ' + bet.marketRound,
+      bet.number && 'P' + bet.number, bet.amount && money(bet.amount)].filter(Boolean).join(' · ') : '';
+    showMsg([reason, details, 'Check the earlier wager in My Bet. A new prediction hit cannot settle it.'].filter(Boolean).join(' '), 'warn');
   }
   else if (waiting) showMsg(a?.error || 'Paused after a loss. Waiting for two prediction hits.', 'warn');
   else if (enabled && a) {
     const ago = Math.round((Date.now() - a.at) / 1000), when = ago < 60 ? `${ago}s ago` : `${Math.round(ago / 60)}m ago`;
     if (a.ok && a.number != null && a.amount != null) { $('acMsg').textContent = `✓ Bet confirmed in My Bet: Player ${a.number}${a.detail && a.detail.detail ? ' at ' + a.detail.detail.odds : ''}, ₹${a.amount}. (${when})`; $('acMsg').className = 'note pos'; }
+    else if (a.note) showMsg(a.note, 'muted');
     else if (a.error) { $('acMsg').textContent = `⚠ ${a.error} (${when})${a.detail && a.detail.seen ? `\nWhat the game page showed: ${a.detail.seen}` : ''}`; $('acMsg').className = 'note err'; }
     else showMsg(a.note || '', 'muted');
   } else showMsg('', 'muted');

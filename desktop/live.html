@@ -96,6 +96,8 @@ body{display:flex;flex-direction:column;padding:10px 14px;box-sizing:border-box}
   <button class="gbtn" id="openGame" hidden>Open game</button>
   <label><input type="checkbox" id="ovToggle" checked> Win % overlay</label></div></div>
 <div class="recent-results" id="recentResults" hidden></div>
+<play-activity overlay></play-activity>
+<script src="activity.js"></script>
 <div class="wrap-live">
   <div class="preview" id="preview"><img id="previewImage" alt="Live game preview" hidden><div class="empty" id="previewMessage">Starting monitor…</div></div>
   <div class="ov-timer" id="timer" hidden><span class="lbl"><b id="tIcon">⏳</b><span id="tLbl">BETS CLOSE</span></span><span class="digits" id="tDigits"></span></div>

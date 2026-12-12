@@ -19,7 +19,8 @@ test('saved preferences, rounds, analytics, browser observation and session stop
   try {
     await pool.query(fs.readFileSync(require.resolve('../backend/schema.sql'), 'utf8'));
     const token = 'b'.repeat(64);
-    await pool.query('INSERT INTO monitor_accounts VALUES ($1, $2)', [randomUUID(), createHash('sha256').update(token).digest('hex')]);
+    const accountId = randomUUID();
+    await pool.query('INSERT INTO monitor_accounts VALUES ($1, $2)', [accountId, createHash('sha256').update(token).digest('hex')]);
     await new Promise(resolve => api.listen(0, '127.0.0.1', resolve));
     async function request(path, body) {
       const res = await fetch('http://127.0.0.1:' + api.address().port + '/v1/' + path, {
@@ -46,6 +47,20 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     const saved = await request('browser/observation', { deviceId, captureId, observedAt, snapshot, attributeRounds: true });
     assert.ok(saved.accepted);
     const decision = () => request('auto-click/decision', { deviceId, sessionId, observedAt, round });
+    await pool.query('INSERT INTO monitor_import_documents VALUES ($1,$2,$3,$4)',
+      [accountId, deviceId, 'settings.json', {autoClickReceiptHold:true,autoClickReceiptHoldReason:'unmatched-result'}]);
+    const held = await decision();
+    assert.equal(held.shouldBet,false);
+    assert.equal(held.reviewReceipt,true);
+    assert.match(held.backendHold,/^[a-f0-9]{64}$/);
+    const review = { id:randomUUID(), outcome:'void', backendHold:held.backendHold };
+    await request('auto-click/review',{...review,id:randomUUID(),backendHold:null});
+    assert.equal((await decision()).backendHold,held.backendHold);
+    await assert.rejects(request('auto-click/review',{...review,backendHold:'0'.repeat(64)}),/changed/);
+    const savedReview = await request('auto-click/review',review);
+    assert.deepEqual(await request('auto-click/review',review),savedReview);
+    await assert.rejects(request('auto-click/review',{...review,outcome:'won'}),/changed/);
+    assert.equal((await request('settings')).settings.autoClickReceiptHold,false);
     const bet = await decision();
     assert.equal(bet.shouldBet, true, bet.reason);
     assert.equal(bet.number, analytics.liveAuto.nextPick);
@@ -54,6 +69,9 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     const concurrent = await Promise.all([claim(), claim()]);
     assert.equal(concurrent.filter(d => d.claimed && d.shouldBet).length, 1);
     assert.match(concurrent.find(d => !d.shouldBet).reason, /claimed/);
+    await pool.query('UPDATE monitor_import_documents SET payload=payload WHERE account_id=$1',[accountId]);
+    assert.equal((await decision()).reviewReceipt,true);
+    await assert.rejects(request('auto-click/review',review),/changed/);
     const stopped = await request('session/balance', { id: sessionId, sequence: observedAt + 1, balance: 900 });
     assert.equal(stopped.session.end_reason, 'loss');
     assert.equal((await decision()).shouldBet, false);

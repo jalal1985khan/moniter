@@ -62,11 +62,12 @@ window.desktop.sessionInit().then(d => {
   }
   realAutoNote.hidden = st.autoClick !== true;
   if (ac.receiptHold) {
-    realAutoNote.textContent = 'Auto-click will stay paused in this session. Check My Bet for the earlier wager before re-enabling Auto-click in Monitor settings.';
+    realAutoNote.hidden = false;
+    realAutoNote.textContent = 'Starting a session will keep Auto-click paused. Check My Bet, then choose Review previous bet in the sidebar.';
   } else if (ac.pauseAfterLoss && ac.waitingForPrediction) {
     realAutoNote.textContent = 'Auto-click is paused after a loss. The monitor is waiting for two prediction hits.';
   }
-  if (d.backendSessions) {
+  if (d.backendSessions && !ac.receiptHold && !ac.waitingForPrediction) {
     realAutoNote.hidden = false;
     realAutoNote.textContent = 'This session tracks its balance and limits on the backend.';
   }

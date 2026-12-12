@@ -155,7 +155,12 @@ async function listenLocal() {
   localMonitor = createMonitor({
     port: 0, dataDir: path.join(dir, 'monitor-data'), apiKey,
     // Never fall back to the standalone dashboard's betting logic, even offline.
-    backendPlay: request => backendRequest('/v1/auto-click/decision', request),
+    backendReview: review => backendRequest('/v1/auto-click/review', review),
+    backendPlay: async request => {
+      decisionStarted = Date.now();
+      try { return await backendRequest('/v1/auto-click/decision', request); }
+      finally { decisionStarted = 0; }
+    },
     embedded: {
       async open(url) {
         const loading = game.open(url);
@@ -335,6 +340,21 @@ function followEvents() {
   }
 }
 
+// Only forward display fields. Never send a request body, page contents or authentication data to the log.
+let lastAcceptedAt = 0, observationIssue = '', sessionIssue = false, decisionStarted = 0;
+function activitySnapshot(st) {
+  const ac = st.autoClick || {}, action = ac.lastAction, capture = st.capture || {};
+  return {
+    backend: backendSessions, session: !!(backendSessions ? remoteSession : st.session?.active),
+    configured: ac.configured, enabled: ac.enabled, hold: ac.receiptHold, holdReason: ac.receiptHoldReason,
+    reviewRound: ac.review?.receipt?.marketRound, waiting: ac.waitingForPrediction, round: capture.round, capture: capture.status,
+    lastAcceptedAt, observationIssue, sessionIssue, decisionStarted, phase: ac.phase,
+    action: action && { at: action.at, round: action.round, ok: action.ok,
+      note: action.note, error: action.error?.slice(0, 350), stop: action.stopReason, number: action.number,
+      amount: action.amount, side: action.side, attempted: !!action.detail, failed: action.failed },
+  };
+}
+
 // What the native sidebar needs from the server's state.
 function sendSidebar() {
   if (!sidebar) return;
@@ -342,7 +362,7 @@ function sendSidebar() {
   sidebar.webContents.send('state', st && {
     url: st.url, capture: st.capture, settings: remoteSession ? { ...st.settings, ...remoteSession.limits } : st.settings,
     session: backendSessions ? remoteSession : st.session,
-    sessionRounds: st.sessionRounds, autoClick: st.autoClick,
+    sessionRounds: st.sessionRounds, autoClick: st.autoClick, activity: activitySnapshot(st),
   });
 }
 
@@ -352,7 +372,7 @@ const NATIVE_DATA = {
     const c = st.capture || {}, win = (st.odds && st.odds.win) || null, live = st.liveValues || [];
     const best = win ? [8, 9, 10, 11].reduce((a, b) => (win[b] > win[a] ? b : a)) : null;
     const P = st.practice;
-    return { embedded: true, capture: { status: c.status, timer: c.timer, balance: c.balance },
+    return { embedded: true, activity: activitySnapshot(st), capture: { status: c.status, timer: c.timer, balance: c.balance },
       lastConfirmedBet: st.autoClick?.enabled ? st.autoClick.lastConfirmedBet : null,
       values: (st.values || []).slice(-21), total: st.total, latest: st.recent && st.recent[0],
       liveValues: live.length, liveBestHits: live.filter(v => v === best).length, win,
@@ -605,6 +625,7 @@ function captureDeviceId() {
 }
 
 async function startCapture(url) {
+  lastAcceptedAt = 0; observationIssue = '';
   if (!backendAttribution) return post('/api/start', { url });
   const captureId = randomUUID(), deviceId = captureDeviceId();
   await backendRequest('/v1/browser/capture', { action: 'start', deviceId, captureId, url });
@@ -640,6 +661,36 @@ async function sideAct(name, data = {}) {
       case 'stop': await stopCapture(); return { ok: true };
       case 'show': showTab('live'); return { ok: true };
       case 'sessionStart': openSession(Number(data.typedBalance) || null); return { ok: true };
+      case 'reviewReceipt': {
+        const current = localMonitor?.state();
+        const review = current?.autoClick?.review;
+        if (!review || review.id !== data.id) return { ok: false };
+        const receipt = review.receipt;
+        const description = receipt
+          ? [receipt.marketRound && 'Round ' + receipt.marketRound,
+             receipt.number && (receipt.side === 'lay' ? 'Lay' : 'Back') + ' P' + receipt.number,
+             receipt.amount && '₹' + receipt.amount,
+             receipt.observedAt && new Date(receipt.observedAt).toLocaleString()].filter(Boolean).join(' · ')
+          : review.backendHold
+            ? 'The server has an unresolved wager from an earlier import. No round ID is available.'
+            : 'The previous app version did not save the wager details.';
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'question', message: 'What did My Bet show for the earlier wager?',
+          detail: description + '\n\nUse the settled wager history. If the bet is still open or you cannot identify it, keep Auto-click paused.',
+          buttons: ['Keep paused', 'Won', 'Lost', 'Void or never placed'], cancelId: 0, defaultId: 0,
+        });
+        const outcome = [null, 'won', 'lost', 'void'][response];
+        if (!outcome) return { ok: false };
+        const resultLabel = { won: 'won', lost: 'lost', void: 'void or never placed' }[outcome];
+        const detail = outcome === 'lost' && current.autoClick.pauseAfterLoss
+          ? 'Auto-click will wait for two prediction hits before considering another wager.'
+          : 'If enabled, Auto-click may place real wagers from the next eligible round.';
+        if (!await confirmBox('Record the previous wager as ' + resultLabel + '?',
+            detail + ' This will not change your balance or place a bet now.', 'Confirm review')) return { ok: false };
+        const result = await localMonitor.resolveReview(review.id, outcome, current.session?.startedAt);
+        if (!result.ok) throw new Error(result.error);
+        return result;
+      }
       case 'sessionEnd':
         if (!await confirmBox('End this session?', backendSessions ? 'This closes the session on the backend.' : 'It is saved under Past sessions.', 'End session')) return { ok: false };
         if (backendSessions) {
@@ -696,6 +747,7 @@ async function backendRequest(pathname, body, format = 'json') {
     });
     if (response.ok && format === 'text') return response.text();
     const result = await response.json().catch(() => null);
+    if (pathname === '/v1/auto-click/review' && response.status === 409 && result?.conflict) return result;
     if (!response.ok) throw new Error(result?.error || `The backend answered ${response.status}.`);
     if (!result) throw new Error('The backend returned an invalid response.');
     return result;
@@ -721,7 +773,11 @@ async function reportBrowserObservation(snapshot, frame) {
       deviceId: captureDeviceId(), observedAt, snapshot, captureId,
       attributeRounds: backendAttribution,
     });
-    if (result.accepted && captureId === backendCaptureId && remoteSession) {
+    if (captureId !== backendCaptureId) return;
+    observationIssue = result.accepted ? '' : 'Browser update rejected. Waiting for a fresh reading.';
+    if (result.accepted) lastAcceptedAt = observedAt;
+    if (!result.accepted || !backendAttribution) { sendSidebar(); sendNative('live'); }
+    if (result.accepted && remoteSession) {
       const sessionId = remoteSession.id;
       void localMonitor?.playObservation({
         deviceId: captureDeviceId(), observedAt, round: snapshot.round, sessionId,
@@ -738,6 +794,9 @@ async function reportBrowserObservation(snapshot, frame) {
       }
     }
   } catch (error) {
+    if (captureId !== backendCaptureId) return;
+    observationIssue = 'Browser update failed. Retrying on the next reading after 5s.';
+    sendSidebar(); sendNative('live');
     nextObservationAt = Date.now() + 5000;
     console.error('Browser observation:', error.message);
   } finally {
@@ -761,6 +820,7 @@ function setRemoteSession(session) {
     };
   }
   sendSidebar();
+  sendNative('live');
   sendNative('charts');
 }
 
@@ -806,6 +866,7 @@ async function refreshBackendSession() {
       }));
     }
     if (revision === remoteSessionRevision) {
+      sessionIssue = false;
       setRemoteSession(session);
       await syncLocalSession(session);
     }
@@ -814,6 +875,8 @@ async function refreshBackendSession() {
     sendNative('charts');
     sendNative('history');
   } catch (error) {
+    sessionIssue = true;
+    sendSidebar(); sendNative('live');
     console.error('Backend session:', error.message);
   } finally {
     sessionPollBusy = false;
@@ -1217,7 +1280,10 @@ ipcMain.handle('config:save', async (_e, next) => {
 ipcMain.handle('app:retry', () => connect());
 ipcMain.handle('app:settings', () => openSettings());
 ipcMain.handle('toolbar:act', (_e, name) => act(String(name)));
-ipcMain.handle('side:act', (_e, name, data) => sideAct(String(name), data || {}));
+ipcMain.handle('side:act', (event, name, data) => {
+  if (event.sender !== sidebar?.webContents) return { ok: false };
+  return sideAct(String(name), data || {});
+});
 
 function buildMenu() {
   const isMac = process.platform === 'darwin';

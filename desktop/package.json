@@ -18,6 +18,7 @@
     "productName": "V-32 Monitor",
     "files": [
       "main.js",
+      "activity.js",
       "embedded.js",
       "game-controls.js",
       "preload.js",

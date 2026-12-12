@@ -124,3 +124,32 @@ test('history mode uses live side bounds and checks Lay liability', () => {
   assert.equal(back.side, 'back', back.reason);
   assert.equal(back.minimumOdds, 2.5);
 });
+
+test('a unique delayed quote can settle the previous bet, while conflicting or missing evidence cannot', () => {
+  const x = fixture();
+  x.request.receipt = { number: 11, side: 'back', marketRound: 'PREV1', observedAt: now - 2500 };
+  x.rounds.at(-1).quote = {round:'PREV1'};
+  assert.equal(decidePlay(x).settledRound, 'PREV1');
+  x.rounds.at(-2).quote = {round:'PREV1'};
+  assert.equal(decidePlay(x).reviewReceipt, true);
+  delete x.rounds.at(-2).quote;
+  x.rounds.at(-1).gap = true;
+  assert.equal(decidePlay(x).reviewReceipt, true);
+  x.rounds = [];
+  assert.match(decidePlay(x).reason, /Waiting/);
+  x.request.receipt.observedAt = now - 150000;
+  assert.equal(decidePlay(x).reviewReceipt, true);
+});
+
+test('a reviewed loss survives a missing desktop acknowledgment until two new hits', () => {
+  const x = fixture();
+  x.settings.autoClickPauseAfterLoss = true;
+  x.settings.receiptReview = { outcome:'lost', at:now-1000 };
+  for (let count=0; count<2; count++) {
+    const decision = decidePlay(x);
+    assert.equal(decision.shouldBet,false);
+    assert.equal(decision.lossAt,now-1000);
+    x.rounds.push({n:game.autoPrediction(x.rounds.map(r => r.n)).number,t:now-900+count});
+  }
+  assert.equal(decidePlay(x).shouldBet,true);
+});
