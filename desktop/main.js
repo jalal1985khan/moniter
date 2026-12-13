@@ -956,19 +956,26 @@ ipcMain.handle('session:submit', async (_e, d) => {
       const limits = await backendSessionLimits(d);
       if(!pendingRemoteStart) {
         const {settings}=await backendRequest('/v1/settings');
-        let useHistory=false;
-        if(settings.autoClick && settings.autoClickNumber==='auto' && !settings.autoClickSmartStreak) {
+        let positions;
+        if(settings.autoClick) {
+          const history=settings.autoClickNumber==='auto' && !settings.autoClickSmartStreak;
           const {response}=await dialog.showMessageBox(sessionWin||win,{
-            type:'warning',message:'Choose how to start this history session',
-            detail:'Combinations can submit up to four real positions. The current ₹'+settings.autoClickAmount+
-              ' amount caps total planned exposure per round. Partial fills can lose money. Historical returns are unverified.',
-            buttons:['Cancel','Single position','Back and Lay combinations'],defaultId:0,cancelId:0,
+            type:'warning',message:'Choose how to start this session',
+            detail:'Independent Lay checks all players even when Back waits. It can place one Back and one Lay on different players, either alone, or neither. Both need positive estimated returns after fees.'+
+              (history?' History combinations can place up to four positions.':'')+
+              ' Round cap ₹'+settings.autoClickAmount+' includes Lay liability. A Lay can lose more than its stake. Estimates are unverified.',
+            buttons:['Cancel','Single position','Independent Lay',...(history?['Back and Lay combinations']:[])],defaultId:0,cancelId:0,
           });
           if(response===0) return {ok:false,error:'Session start cancelled.'};
-          useHistory=response===2;
+          if(response===2) {
+            if(!Number.isFinite(settings.historyCommissionPct))
+              return {ok:false,error:'Select the exchange fee or No fee in Monitor settings before starting Independent Lay.'};
+            positions='independent';
+          }
+          if(history && response===3) positions='history';
         }
         pendingRemoteStart={id:randomUUID(),startBalance:startBal,
-          ...(useHistory?{positionProtocol:1,positions:'history'}:{})};
+          ...(positions?{positionProtocol:1,positions}:{})};
       }
       const { session } = await backendRequest(pendingRemoteStart.positions?
         '/v1/session/start-positions':'/v1/session/start',pendingRemoteStart);

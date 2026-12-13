@@ -165,6 +165,24 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     await request('settings/session-limits',limits);
     assert.equal((await request('session/balance',{id:riskId,sequence:stamp+10,balance:2010})).session.ended_at,null);
     assert.equal((await request('session/balance',{id:riskId,sequence:stamp+20,balance:800})).session.end_reason,'loss');
+    await request('auto-click/review',{...review,id:randomUUID(),backendHold:(await decision()).backendHold});
+    await request('settings/session-limits',{...limits,budget:1000,lossLimit:1000});
+    const independent={id:randomUUID(),startBalance:1000,positions:'independent',positionProtocol:1};
+    await assert.rejects(request('session/start-positions',{...independent,positionProtocol:0}),/Invalid Back/);
+    const opened=await request('session/start-positions',independent);
+    assert.equal(opened.session.limits.positions,'independent');
+    assert.equal((await request('session')).session.limits.positions,'independent');
+    await request('settings',{...limits,autoClick:true,autoClickAmount:1000,autoClickNumber:'10',historyCommissionPct:2});
+    const at=Date.now();
+    await pool.query(`INSERT INTO monitor_rounds(account_id,device_id,sequence,payload)
+      SELECT $1,$2,i,jsonb_build_object('round','DEMO'||i,'n',11,'t',$3::bigint-501+i)
+      FROM generate_series(200,499) i`,[accountId,deviceId,at]);
+    const live={...market,round:'INDEPENDENT1'};
+    await request('browser/observation',{deviceId,captureId,observedAt:at,snapshot:live,attributeRounds:true});
+    const order=await request('auto-click/decision',{...payload,round:live.round,observedAt:at,sessionId:independent.id});
+    assert.ok(order.claimed,order.reason);
+    assert.deepEqual(order.basket.legs.map(l=>[l.side,l.number]),[['lay',10]]);
+    assert.match(order.calculations.join(' '),/Independent · P10/);
   } finally {
     if (api.listening) await new Promise(resolve => api.close(resolve));
     await pool.end();

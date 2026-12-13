@@ -119,3 +119,68 @@ test('combination enforces the minimum per leg and reserves every Lay liability'
   const strong=decidePlay(x).basket;
   assert.ok(strong.reserve<=1000 && strong.reserve>350);
 });
+
+function independent() {
+  const x=input();
+  x.session.limits.positions='independent';
+  x.settings.historyCommissionPct=2;
+  x.settings.autoClickAmount=1000;
+  x.rounds=Array.from({length:300},(_,i)=>({round:'R'+i,n:11,t:x.now-1000+i}));
+  return x;
+}
+test('independent Lay and Back use separate prices, one cap and verified receipts',async()=>{
+  const x=independent(),log=[];
+  x.trace=l=>log.push(l);
+  const d=decidePlay(x);
+  assert.equal(d.round,'COMBO1');
+  assert.ok(d.expiresAt>x.now);
+  assert.deepEqual(d.basket.legs.map(l=>[l.side,l.number]),[['back',11],['lay',10]]);
+  assert.ok(d.basket.reserve<=1000);
+  assert.equal(log.filter(l=>l.startsWith('Independent ·')).length,4);
+  const filled=await executeBasket(d.basket,async leg=>({ok:true,verified:true,player:leg.number,
+    amount:leg.amount,detail:{odds:leg.price},receipt:{via:'receipt table'}}),()=>{});
+  assert.equal(filled.matched.length,2);
+  x.settings.autoClickAmount=349;
+  assert.match(decidePlay(x).reason,/₹100 per bet/);
+});
+test('independent Lay works when streak waits or the manual Back fails the price test',()=>{
+  const x=independent();
+  x.rounds.at(-2).n=9;
+  x.settings.autoClickSmartStreak=true;
+  const d=decidePlay(x);
+  assert.deepEqual(d.basket.legs.map(l=>l.side),['lay']);
+  x.settings.autoClickSmartStreak=false;
+  x.settings.autoClickNumber='10';
+  const lay=decidePlay(x);
+  assert.deepEqual(lay.basket.legs.map(l=>[l.side,l.number]),[['lay',10]]);
+  for(const pick of ['prediction','auto']) {
+    x.settings.autoClickNumber=pick;
+    assert.ok(decidePlay(x).basket.legs.some(l=>l.side==='lay'));
+  }
+  delete x.session.limits.positions;
+  x.settings.autoClickNumber='10';
+  assert.equal(decidePlay(x).side,'back');
+});
+test('independent Lay requires positive return even after a Back rejection',()=>{
+  const x=independent();
+  x.observation.snapshot.odds={...odds,lay:{8:90,9:90,10:90,11:90}};
+  assert.deepEqual(decidePlay(x).basket.legs.map(l=>l.side),['back']);
+  x.settings.autoClickNumber='10';
+  assert.match(decidePlay(x).reason,/No eligible/);
+});
+test('independent Lay respects protocol, session, receipt, timing, history and market gates',()=>{
+  for(const change of [
+    x=>x.request.positionProtocol=0,x=>x.request.receiptHold=true,x=>x.request.pendingBet=true,
+    x=>x.settings.autoClick=false,x=>x.settings.historyCommissionPct=null,
+    x=>x.observation.snapshot.timer=5,x=>x.observation.snapshot.marketClosed=true,
+    x=>x.observation.snapshot.disconnected=true,x=>x.observation.snapshot.odds={back:odds.back},
+    x=>x.session.balance=3000,x=>x.limits.lossLimit=120,
+    x=>x.rounds.forEach(r=>r.round='duplicate'),x=>x.rounds.forEach(r=>r.gap=true),
+    x=>{x.settings.autoClickPauseAfterLoss=true;x.request.waitingForPrediction=true;}
+  ]) {
+    const x=independent(); change(x);
+    const d=decidePlay(x);
+    assert.equal(d.shouldBet,false,String(change));
+    assert.ok(d.reason);
+  }
+});

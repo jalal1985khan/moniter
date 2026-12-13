@@ -173,3 +173,13 @@ Updated rules, positions and PostgreSQL fixtures. Serial node --test --test-conc
 
 ## Automatic sizing release handoff
 Paired desktop wording and fixtures with backend 15cab35. Rules, positions and PostgreSQL tests passed again before push. Deployment remains with the operator. Verify demo sizing before live use.
+
+## Desktop 1.0.14 · local UI build
+Built committed monitor.html and main.js from c778832 using electron-builder version and output overrides under desktop/dist/release-1.0.14. Verified the ad hoc Apple Silicon signature, archives, Windows x64 and ARM64 installer payloads, packaged source, and checksums. Loaded the packaged settings form in Chrome with a mock bridge and verified a ₹10,000 save. Windows packages unsigned. No Windows runtime test, installation, production deployment or live bet. Install on a test device and verify demo calculations against backend 15cab35.
+
+## Independent Lay session · 1.0.15
+desktop/main.js offers independent evaluation at session start. backend/server.js persists the named mode in existing session limits. backend/rules.js, positions.js, sizing.js and lib/edge.js separate strategy waits from global gates and evaluate a Back candidate and the best independent Lay across four players. Require explicit fee, 100 attributed results and positive conservative EV for each side. One shared cap, equal stakes, no same-player opposition. Existing single and history choices remain available.
+180 serial tests passed including tests/positions.test.js and tests/postgres-demo.js. Isolated API test also confirmed a Lay-only claim. Offline replay found no qualifying side in 38 paired quotes, which cannot establish predictive performance. Verified ad hoc Apple Silicon 1.0.15 archive and packaged main.js. No Windows rebuild, push, production deployment, app installation or live execution. Next test the new session dialog against the paired backend in demo.
+
+## Independent Lay release handoff
+Paired desktop session selection, shared edge evaluation and tests with backend 2b973f3. All 57 focused tests passed before push. Production deployment remains with the operator. Deploy both repositories together and verify the session choice in demo.
