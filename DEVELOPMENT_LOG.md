@@ -183,3 +183,14 @@ desktop/main.js offers independent evaluation at session start. backend/server.j
 
 ## Independent Lay release handoff
 Paired desktop session selection, shared edge evaluation and tests with backend 2b973f3. All 57 focused tests passed before push. Production deployment remains with the operator. Deploy both repositories together and verify the session choice in demo.
+
+## Auto and Fixed amounts · Mac 1.0.16
+desktop/monitor.html aligns settings inputs and exposes Auto (default) or exact Fixed stakes. desktop/main.js requires server confirmation. lib/game.js validates and stores amount mode and whole-rupee fixed stake in preferences. backend/server.js advertises support. backend/rules.js and sizing.js use exact fixed stakes with no streak boost, preserving the existing round cap and liability checks. A combination that cannot fit skips in full.
+Browser, rules, positions and PostgreSQL fixtures cover mode persistence, alignment, and execution. Serial suite 182/184 with one overlay timing failure and its parent, isolated overlay rerun 6/6. Extended PostgreSQL check passed including ₹150 Lay at 3.5 reserving ₹375. Apple Silicon 1.0.16 ZIP, ad hoc signature and packaged files verified. No Windows build, push, deployment, installation or live play. Deploy both repositories and test saved modes in demo before rollout.
+
+## Back + Lay modes · Mac 1.0.17
+desktop/main.js offers a new session choice with Medium, Aggressive and Attack. desktop/monitor.html exposes fee selection for all strategies. backend/server.js, rules.js and positions.js keep the chosen Back strategy, rank the other players by positive conservative Lay return after fees from at least 100 unique results, and allow up to 1, 2 or 3 Lays within the cap. Back can proceed alone. Existing limits, pause, claims and receipt handling remain. Tests in positions.test.js and postgres-demo.js cover caps, modes, protocol, waits and session persistence.
+Serial suite passed 187/187. Verified ad hoc Mac arm64 1.0.17 ZIP, packaged sources and eight simulated dialog paths. Replaying 33 matched Back bets using prior quotes gave no added Lays across all three modes. No evidence of faster profit. No Windows build, push, install, deployment or live orders. Next deploy paired repositories to demo and check the selected session mode and calculation log.
+
+## 1.0.17 release handoff
+Desktop settings, shared validation and session choices pair with backend 0fc415d. All 67 focused tests passed on the release rerun. Deployment and installation remain pending. Verify both revisions together in demo.

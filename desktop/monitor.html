@@ -30,6 +30,16 @@ button{all:unset;cursor:default;padding:7px 16px;border-radius:7px;background:#2
 button.primary{background:var(--accent);color:#fff}
 button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 #sessionRisk .check{margin:3px 0;display:flex;align-items:center;gap:6px}#sessionRisk .grid{row-gap:0}#sessionRisk input{width:auto}#sessionRisk{margin:0 0 14px;padding:12px;border-radius:8px;background:#101924}
+fieldset,.grid>label{min-width:0}
+.grid{grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+.grid input:not([type=checkbox]),.grid select,#resetRecovery{box-sizing:border-box;height:35px;min-width:0}
+#resetRecovery{text-align:center}
+#resetRecovery:disabled{opacity:.5}
+#amountFields{margin-top:10px}
+#amountFields.auto{grid-template-columns:1fr}
+#amountNote,#recoveryNote{display:block;margin-top:6px;color:var(--muted);font-size:12px}
+#exchangeFee{margin-top:10px}
+@media(max-width:440px){.grid:not(#sessionRisk .grid){grid-template-columns:1fr}.indent{margin-left:0}}
 </style></head>
 <body>
 <form id="f" style="display:contents">
@@ -72,10 +82,16 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
     <div class="grid">
       <label>Target number
         <select name="autoClickNumber"><option value="auto">History-based (may skip)</option><option value="prediction">Prediction-based (every round)</option><option value="8">Player 8</option><option value="9">Player 9</option><option value="10">Player 10</option><option value="11">Player 11</option></select></label>
-      <label>Maximum per round (₹)<small>Automatic sizing from ₹100 up to your cap. Smaller single caps stay fixed. Combinations require ₹100 each including room for Lay liability.</small><input name="autoClickAmount" type="number" min="1" step="any" placeholder="e.g. 100"></label>
+      <label>Bet amount
+        <select name="autoClickAmountMode" aria-describedby="amountNote"><option value="auto">Auto</option><option value="fixed">Fixed</option></select></label>
     </div>
+    <div class="grid auto" id="amountFields">
+      <label id="fixedField" hidden>Fixed stake per bet (₹)<input name="autoClickFixedAmount" type="number" min="1" step="1" disabled aria-describedby="amountNote"></label>
+      <label>Maximum per round (₹)<input name="autoClickAmount" type="number" min="1" step="any" placeholder="e.g. 1000" aria-describedby="amountNote"></label>
+    </div>
+    <small id="amountNote" role="status"></small>
     <details id="exchangeFee">
-      <summary>Exchange fee (optional)</summary>
+      <summary>Exchange fee (required for Lay modes)</summary>
       <label>Does the exchange take a fee when you win?
         <select name="feeChoice" aria-describedby="commissionStatus">
           <option value="unknown">I don’t know</option>
@@ -91,11 +107,11 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
       <button type="button" id="resetRecovery">Reset pause</button>
     </div>
     <small class="indent" id="recoveryNote" role="status"></small>
-    <label class="check"><input name="autoClickSmartStreak"  type="checkbox"><span><b>Smart 11-streak</b><small>Boosted bet on the 2nd or 3rd 11 in a row, then back to the base amount, watching 10 after 11.</small></span></label>
+    <label class="check"><input name="autoClickSmartStreak"  type="checkbox"><span><b>Smart 11-streak</b><small id="streakNote"></small></span></label>
     <div class="grid indent" id="streak">
-      <label>Boosted bet on
+      <label>Streak trigger
         <select name="autoClickSmartStreakTrigger"><option value="2">2nd 11 (after 1st 11)</option><option value="3">3rd 11 (after 2nd 11)</option></select></label>
-      <label>Multiplier (×)<small>Boosts positive sizing within the cap</small><input name="autoClickSmartStreakMult" type="number" min="1" step="any" placeholder="10"></label>
+      <label>Multiplier (×)<input name="autoClickSmartStreakMult" type="number" min="1" step="any" placeholder="10"></label>
     </div>
   </fieldset>
 </div>
@@ -121,16 +137,26 @@ const sync = () => {
     ? 'Save to restart the pause at 0/'+f.autoClickRecoveryTarget.value+'. Only new hits will count.'
     : 'Reset starts a fresh pause on Save. Previous receipts still require review.';
   for (const el of document.querySelectorAll('#streak select,#streak input')) el.disabled = !f.autoClickSmartStreak.checked;
+  const fixed=f.autoClickAmountMode.value==='fixed';
+  document.getElementById('fixedField').hidden=!fixed;
+  document.getElementById('amountFields').classList.toggle('auto',!fixed);
+  f.autoClickFixedAmount.disabled=!fixed;
+  f.autoClickFixedAmount.required=fixed;
+  f.autoClickAmount.required=fixed || f.autoClick.checked;
+  f.autoClickSmartStreakMult.disabled=fixed || !f.autoClickSmartStreak.checked;
+  document.getElementById('streakNote').textContent=fixed
+    ? 'The streak selects the player. The fixed stake stays the same.'
+    : 'The multiplier can increase an eligible single bet up to the round maximum.';
+  document.getElementById('amountNote').textContent=fixed
+    ? 'Each bet uses the exact stake. The round is skipped if total stakes and Lay liability exceed the maximum. Combinations require ₹100 per bet.'
+    : 'The backend sizes bets within this maximum, including Lay liability. Stakes start at ₹100. A smaller maximum applies to single bets only.';
   const fee = f.historyCommissionPct.value;
-  const historyBased = f.autoClickNumber.value === 'auto';
   const choice = f.feeChoice.value;
-  const showRate = historyBased && choice === 'known';
-  document.getElementById('exchangeFee').hidden = !historyBased;
+  const showRate = choice === 'known';
   document.getElementById('feeRate').hidden = !showRate;
   f.historyCommissionPct.disabled = !showRate;
   f.historyCommissionPct.required = showRate;
-  document.getElementById('commissionStatus').textContent = !historyBased ? ''
-    : choice === 'unknown' ? 'The app evaluates odds before fees when the fee is unknown.'
+  document.getElementById('commissionStatus').textContent = choice === 'unknown' ? 'Choose No fee or enter the fee to use Independent Lay or Back + Lay.'
     : showRate && Number(fee) === 100 ? 'A 100% fee takes all profit. History-based Auto-click skips every round.' : '';
 };
 window.desktop.monitorInit().then(s => {
@@ -141,6 +167,8 @@ window.desktop.monitorInit().then(s => {
   f.alarmSound.checked = s.alarmSound !== false; f.autoReconnect.checked = s.autoReconnect !== false; f.autoOpenGame.checked = s.autoOpenGame !== false;
   f.autoClick.checked = s.autoClick === true;
   f.autoClickNumber.value = s.autoClickNumber || 'auto';
+  f.autoClickAmountMode.value=s.autoClickAmountMode==='fixed'?'fixed':'auto';
+  f.autoClickFixedAmount.value=s.autoClickFixedAmount??'';
   f.autoClickAmount.value = s.autoClickAmount > 0 ? s.autoClickAmount : '';
   f.historyCommissionPct.value = s.historyCommissionPct ?? '';
   f.feeChoice.value = s.historyCommissionPct == null ? 'unknown' : Number(s.historyCommissionPct) === 0 ? 'none' : 'known';
@@ -167,12 +195,25 @@ f.autoClickSmartStreak.onchange = sync;
 f.historyCommissionPct.oninput = sync;
 f.feeChoice.onchange = sync;
 f.autoClickNumber.onchange = sync;
+f.autoClick.onchange=sync;
+f.autoClickAmountMode.onchange=()=>{
+  if(f.autoClickAmountMode.value==='fixed' && !f.autoClickFixedAmount.value)
+    f.autoClickFixedAmount.value=f.autoClickAmount.value;
+  sync();
+};
 document.getElementById('cancel').onclick = () => window.close();
 document.addEventListener('keydown', e => { if (e.key === 'Escape') window.close(); });
 f.onsubmit = async e => {
   e.preventDefault();
   if(!applyRisk) return;
   const data = Object.fromEntries(NUM.map(k => [k, f[k].value]));
+  data.autoClickAmountMode=f.autoClickAmountMode.value;
+  data.autoClickFixedAmount=data.autoClickAmountMode==='fixed'?Number(f.autoClickFixedAmount.value):null;
+  if(data.autoClickFixedAmount>Number(data.autoClickAmount)){
+    document.getElementById('err').textContent='The fixed stake cannot exceed the maximum per round.';
+    f.autoClickFixedAmount.focus();
+    return;
+  }
   data.resetRecovery=resetPending;
   data.autoClickRecoveryTarget=Number(data.autoClickRecoveryTarget||2);
   data.historyCommissionPct = f.feeChoice.value === 'none' ? 0

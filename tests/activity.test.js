@@ -126,3 +126,38 @@ test('start session restores saved switches and sends exactly those choices',asy
   await page.locator('[type=submit]').click();
   assert.deepEqual(await page.evaluate(()=>window.saved.riskControls),flags);
 });
+
+test('monitor aligns amount controls and saves Auto or Fixed independently of target',async t=>{
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:560,height:720}});
+  await page.addInitScript(()=>{
+    window.desktop={monitorInit:async()=>({budget:5000,lossLimit:2000,autoClick:true,autoClickNumber:'prediction',
+      autoClickAmount:1000,autoClickSmartStreak:true,autoClickPauseAfterLoss:true}),
+      monitorSave:async data=>{window.saved=data;return {ok:true}}};
+  });
+  await page.goto(pathToFileURL(require.resolve('../desktop/monitor.html')).href);
+  const mode=page.locator('[name=autoClickAmountMode]'),fixed=page.locator('[name=autoClickFixedAmount]');
+  assert.equal(await mode.inputValue(),'auto');
+  assert.ok(await fixed.isHidden());
+  await mode.selectOption('fixed');
+  assert.equal(await fixed.inputValue(),'1000');
+  assert.ok(await page.locator('[name=autoClickSmartStreakMult]').isDisabled());
+  for(const selector of ['#amountFields input','#recovery input,#resetRecovery','#streak select,#streak input','[name=autoClickNumber],[name=autoClickAmountMode]']){
+    const [a,b]=await page.locator(selector).evaluateAll(els=>els.map(el=>[el.getBoundingClientRect().top,el.offsetHeight]));
+    assert.deepEqual(a,b);
+  }
+  await fixed.fill('1200');
+  await page.locator('[type=submit]').click();
+  assert.match(await page.locator('#err').innerText(),/cannot exceed/);
+  await fixed.fill('250');
+  await page.locator('[type=submit]').click();
+  const saved=await page.evaluate(()=>window.saved);
+  assert.equal(saved.autoClickAmountMode,'fixed');
+  assert.equal(saved.autoClickFixedAmount,250);
+  assert.equal(saved.autoClickNumber,'prediction');
+  await mode.selectOption('auto');
+  await page.locator('[type=submit]').click();
+  assert.equal(await page.evaluate(()=>window.saved.autoClickFixedAmount),null);
+  assert.equal(await page.evaluate(()=>window.saved.autoClickAmountMode),'auto');
+});

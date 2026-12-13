@@ -258,3 +258,36 @@ test('automatic sizing uses attributed history and prices, never a loss multipli
   x.rounds=Array.from({length:200},()=>({round:'same',n:11}));
   assert.equal(decidePlay(x).amount,100);
 });
+
+test('fixed stakes stay exact through streaks, history changes and limit checks',()=>{
+  const x=fixture();
+  Object.assign(x.settings,{autoClickAmountMode:'fixed',autoClickFixedAmount:350,autoClickAmount:1000,
+    autoClickSmartStreak:true,autoClickSmartStreakTrigger:2,autoClickSmartStreakMult:10});
+  x.limits={lossLimit:450};
+  x.rounds.at(-1).n=11;
+  assert.equal(decidePlay(x).amount,350);
+  x.rounds=Array.from({length:200},(_,i)=>({n:11,round:'r'+i}));
+  assert.equal(decidePlay(x).amount,350);
+  x.limits.lossLimit=349;
+  assert.equal(decidePlay(x).shouldBet,false);
+  for(const amount of [0,1.5,1001,NaN]) {
+    const bad={...x.settings,autoClickFixedAmount:amount};
+    assert.equal(game.checkSettings(bad).ok,false);
+  }
+  x.settings.autoClickAmountMode='auto';
+  x.settings.autoClickSmartStreak=false;
+  x.rounds=[];
+  assert.equal(decidePlay(x).amount,100);
+});
+
+test('fixed single Lay uses exact stake and respects liability cap',()=>{
+  const x=fixture();
+  Object.assign(x.settings,{autoClickAmountMode:'fixed',autoClickFixedAmount:100,autoClickAmount:600,autoClickNumber:'auto'});
+  x.limits={lossLimit:1000};
+  x.observation.snapshot.odds.lay={8:7,9:6.3,10:3.5,11:2.18};
+  const d=decidePlay(x);
+  assert.equal(d.side,'lay');
+  assert.equal(d.amount,100);
+  x.settings.autoClickAmount=599;
+  assert.match(decidePlay(x).reason,/Fixed stake/);
+});

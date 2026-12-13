@@ -184,3 +184,78 @@ test('independent Lay respects protocol, session, receipt, timing, history and m
     assert.ok(d.reason);
   }
 });
+
+test('fixed combinations reserve each exact stake and skip the whole round if too large',()=>{
+  const x=independent();
+  Object.assign(x.settings,{autoClickAmountMode:'fixed',autoClickFixedAmount:200,autoClickAmount:700});
+  const d=decidePlay(x);
+  assert.deepEqual(d.basket.legs.map(l=>l.amount),[200,200]);
+  assert.equal(d.basket.reserve,700);
+  x.settings.autoClickAmount=699;
+  assert.match(decidePlay(x).reason,/Fixed stake/);
+  x.settings.autoClickFixedAmount=99;
+  assert.match(decidePlay(x).reason,/at least ₹100/);
+});
+
+function paired(mode,cap=1000) {
+  const x=independent();
+  x.session.limits.positions=mode;
+  x.settings.autoClickAmount=cap;
+  x.settings.autoClickAmountMode='fixed';
+  x.settings.autoClickFixedAmount=100;
+  x.limits={budget:4000,lossLimit:3000};
+  x.observation.snapshot.odds={back:odds.back,lay:{8:13.7,9:6.45,10:3.45,11:2.18}};
+  return x;
+}
+test('paired modes rank other players and include only positions that fit the cap',()=>{
+  for(const [mode,cap,numbers,reserve] of [
+    ['medium',1000,[11,10],345],['aggressive',1000,[11,10,9],890],
+    ['attack',1000,[11,10,9],890],['attack',2160,[11,10,9,8],2160],
+    ['attack',344,[11],100],['attack',345,[11,10],345]
+  ]) {
+    const x=paired(mode,cap),lines=[];
+    x.trace=l=>lines.push(l);
+    const d=decidePlay(x);
+    assert.ok(d.shouldBet,d.reason);
+    assert.deepEqual(d.basket.legs.map(l=>l.number),numbers);
+    assert.equal(d.basket.reserve,reserve);
+    assert.equal(d.basket.legs[0].side,'back');
+    assert.ok(d.basket.legs.slice(1).every(l=>l.side==='lay'&&l.amount===100));
+    assert.equal(lines.filter(l=>l.startsWith('Lay P')).length,3);
+    if(cap===1000 && mode==='attack') assert.match(lines.join(' '),/exceeds round cap/);
+  }
+});
+test('paired strategy follows a new Back target and never forces a Lay after a loss',()=>{
+  const x=paired('attack');
+  x.settings.autoClickNumber='10';
+  x.rounds.forEach(r=>r.n=10);
+  const d=decidePlay(x);
+  assert.deepEqual(d.basket.legs.map(l=>l.number),[10,11,9]);
+  assert.equal(d.basket.reserve,763);
+  x.rounds=x.rounds.slice(0,99);
+  assert.equal(decidePlay(x).basket.legs.length,1);
+  x.rounds=Array.from({length:300},(_,i)=>({n:[8,9,10,11][i%4],round:'M'+i}));
+  x.settings.historyCommissionPct=100;
+  assert.equal(decidePlay(x).basket.legs.length,1);
+});
+test('paired Auto works with Smart Streak and respects clock, holds, limits and strategy waits',()=>{
+  const x=paired('attack');
+  x.settings.autoClickAmountMode='auto';
+  x.settings.autoClickSmartStreak=true;
+  x.rounds.at(-2).n=10;
+  x.settings.autoClickSmartStreakTrigger=2;
+  const d=decidePlay(x);
+  assert.ok(d.shouldBet,d.reason);
+  assert.equal(d.basket.target,11);
+  assert.ok(d.basket.reserve<=1000);
+  x.settings.autoClickSmartStreakTrigger=3;
+  assert.equal(decidePlay(x).shouldBet,false);
+  for(const change of [y=>y.request.receiptHold=true,y=>y.request.positionProtocol=0,
+    y=>y.observation.snapshot.timer=5,y=>y.observation.snapshot.marketClosed=true,
+    y=>y.limits.lossLimit=500,y=>y.settings.historyCommissionPct=null,
+    y=>y.observation.snapshot.odds={back:odds.back},
+    y=>{y.settings.autoClickPauseAfterLoss=true;y.request.waitingForPrediction=true;}]) {
+    const y=paired('attack'); change(y);
+    assert.equal(decidePlay(y).shouldBet,false,String(change));
+  }
+});

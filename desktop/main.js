@@ -955,24 +955,34 @@ ipcMain.handle('session:submit', async (_e, d) => {
     if (backendSessions) {
       const limits = await backendSessionLimits(d);
       if(!pendingRemoteStart) {
-        const {settings}=await backendRequest('/v1/settings');
+        const {settings,pairedLaySupported}=await backendRequest('/v1/settings');
         let positions;
         if(settings.autoClick) {
           const history=settings.autoClickNumber==='auto' && !settings.autoClickSmartStreak;
           const {response}=await dialog.showMessageBox(sessionWin||win,{
             type:'warning',message:'Choose how to start this session',
-            detail:'Independent Lay checks all players even when Back waits. It can place one Back and one Lay on different players, either alone, or neither. Both need positive estimated returns after fees.'+
+            detail:'Back + Lay keeps your Back strategy and checks the other three players. Independent Lay can also play when Back waits.'+
               (history?' History combinations can place up to four positions.':'')+
+              (settings.autoClickAmountMode==='fixed'?' Fixed stake ₹'+settings.autoClickFixedAmount+' per bet.':'')+
               ' Round cap ₹'+settings.autoClickAmount+' includes Lay liability. A Lay can lose more than its stake. Estimates are unverified.',
-            buttons:['Cancel','Single position','Independent Lay',...(history?['Back and Lay combinations']:[])],defaultId:0,cancelId:0,
+            buttons:['Cancel','Single position','Independent Lay','Back + Lay',...(history?['Back and Lay combinations']:[])],defaultId:0,cancelId:0,
           });
           if(response===0) return {ok:false,error:'Session start cancelled.'};
-          if(response===2) {
-            if(!Number.isFinite(settings.historyCommissionPct))
-              return {ok:false,error:'Select the exchange fee or No fee in Monitor settings before starting Independent Lay.'};
-            positions='independent';
+          if(response===3 && !pairedLaySupported)
+            return {ok:false,error:'Update the backend before starting Back + Lay.'};
+          if((response===2 || response===3) && !Number.isFinite(settings.historyCommissionPct))
+            return {ok:false,error:'Select the exchange fee or No fee in Monitor settings before starting Lay play.'};
+          if(response===2) positions='independent';
+          if(response===3) {
+            const choice=await dialog.showMessageBox(sessionWin||win,{
+              type:'warning',message:'Back + Lay mode',
+              detail:'Medium adds up to 1 Lay, Aggressive up to 2 and Attack up to 3. Only qualifying Lays that fit the round maximum are added. Back can play alone. More positions increase exposure and do not guarantee faster profit.',
+              buttons:['Cancel','Medium','Aggressive','Attack'],defaultId:0,cancelId:0,
+            });
+            positions=[null,'medium','aggressive','attack'][choice.response];
+            if(!positions) return {ok:false,error:'Session start cancelled.'};
           }
-          if(history && response===3) positions='history';
+          if(history && response===4) positions='history';
         }
         pendingRemoteStart={id:randomUUID(),startBalance:startBal,
           ...(positions?{positionProtocol:1,positions}:{})};
@@ -1027,18 +1037,21 @@ ipcMain.handle('monitor:init', async () => {
   return limits ? { ...settings, ...limits } : settings;
 });
 ipcMain.handle('monitor:save', async (_e, d) => {
+  if (!backendSessions && d.autoClickAmountMode==='fixed') return {ok:false,error:'Fixed stakes require a backend session.'};
   const was = !!(lastState && lastState.settings && lastState.settings.autoClick);
   // Turning auto-click on places real bets, so it gets the same native confirmation as the sidebar.
   if (d.autoClick && !was && !await confirmBox('Enable Auto-click for new sessions?', `Starting a new session allows Auto-click to place real bets on ${pickLabel(d.autoClickNumber)} up to ₹${Number(d.autoClickAmount)} per eligible round.`, 'Turn on')) return { ok: false };
   if (backendSessions) {
     try {
       const limits = Object.fromEntries(sessionLimitFields.map(key => [key, Number(d[key] ?? 0)]));
-      if (d.riskControls || d.resetRecovery || Number(d.autoClickRecoveryTarget ?? 2)!==2) {
+      if (d.autoClickAmountMode==='fixed' || d.riskControls || d.resetRecovery || Number(d.autoClickRecoveryTarget ?? 2)!==2) {
         const info = await backendRequest('/v1/settings');
+        if (d.autoClickAmountMode==='fixed' && !info.fixedStakeSupported) throw Error('Update the backend before saving a fixed stake.');
         if (d.riskControls && !info.riskControlsSupported) throw Error('Update the backend before saving session risk controls.');
         if (!info.recoveryControls) throw Error('Update the backend before changing the pause or resetting it.');
       }
       const {settings:saved} = await backendRequest('/v1/settings', { ...d, ...limits });
+      if (d.autoClickAmountMode==='fixed' && (saved?.autoClickAmountMode!=='fixed' || saved.autoClickFixedAmount!==Number(d.autoClickFixedAmount))) throw Error('Server did not confirm the fixed stake.');
       if (d.resetRecovery && !Number.isSafeInteger(saved?.recoveryResetAt)) throw Error('The server did not confirm the pause reset.');
       await post('/api/settings', { ...d, ...limits, recoveryResetAt:saved?.recoveryResetAt });
       if (monitorWin) monitorWin.close();

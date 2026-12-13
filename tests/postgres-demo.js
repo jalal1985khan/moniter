@@ -35,6 +35,13 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     const limits = { budget: 500, lossLimit: 100, profitTarget: 200, timeLimitMin: 10 };
     await request('settings', { ...limits, autoClick: true, autoClickNumber: 'prediction', autoClickAmount: 25 });
     assert.equal((await request('settings')).settings.autoClickAmount, 25);
+    assert.equal((await request('settings')).fixedStakeSupported,true);
+    const fixed={...limits,autoClick:true,autoClickAmount:1000,autoClickAmountMode:'fixed',autoClickFixedAmount:250};
+    await request('settings',fixed);
+    assert.equal((await request('settings')).settings.autoClickFixedAmount,250);
+    await assert.rejects(request('settings',{...fixed,autoClickFixedAmount:1500}),/fixed stake/);
+    await request('settings',{...fixed,autoClickAmountMode:'auto'});
+    assert.equal((await request('settings')).settings.autoClickFixedAmount,null);
     const reset=await request('settings',{...limits,autoClickPauseAfterLoss:true,autoClickRecoveryTarget:3,resetRecovery:true});
     assert.ok(Number.isSafeInteger(reset.settings.recoveryResetAt));
     assert.equal((await request('settings')).settings.autoClickRecoveryTarget,3);
@@ -167,6 +174,14 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     assert.equal((await request('session/balance',{id:riskId,sequence:stamp+20,balance:800})).session.end_reason,'loss');
     await request('auto-click/review',{...review,id:randomUUID(),backendHold:(await decision()).backendHold});
     await request('settings/session-limits',{...limits,budget:1000,lossLimit:1000});
+    assert.equal((await request('settings')).pairedLaySupported,true);
+    for(const positions of ['medium','aggressive','attack']) {
+      const id=randomUUID();
+      const opened=await request('session/start-positions',{positions,id,startBalance:1000,positionProtocol:1});
+      assert.equal(opened.session.limits.positions,positions);
+      await request('session/end',{id});
+    }
+    await assert.rejects(request('session/start-positions',{positions:'unknown',id:randomUUID(),startBalance:1000,positionProtocol:1}),/Invalid Back/);
     const independent={id:randomUUID(),startBalance:1000,positions:'independent',positionProtocol:1};
     await assert.rejects(request('session/start-positions',{...independent,positionProtocol:0}),/Invalid Back/);
     const opened=await request('session/start-positions',independent);
@@ -179,10 +194,15 @@ test('saved preferences, rounds, analytics, browser observation and session stop
       FROM generate_series(200,499) i`,[accountId,deviceId,at]);
     const live={...market,round:'INDEPENDENT1'};
     await request('browser/observation',{deviceId,captureId,observedAt:at,snapshot:live,attributeRounds:true});
+    const preview=await request('auto-click/decision',{...payload,execute:false,round:live.round,observedAt:at,sessionId:independent.id});
+    assert.ok(preview.basket.legs[0].amount>150);
+    await request('settings',{...fixed,autoClickFixedAmount:150,autoClickNumber:'10',historyCommissionPct:2});
     const order=await request('auto-click/decision',{...payload,round:live.round,observedAt:at,sessionId:independent.id});
     assert.ok(order.claimed,order.reason);
     assert.deepEqual(order.basket.legs.map(l=>[l.side,l.number]),[['lay',10]]);
-    assert.match(order.calculations.join(' '),/Independent · P10/);
+    assert.equal(order.basket.legs[0].amount,150);
+    assert.equal(order.basket.reserve,375);
+    assert.match(order.calculations.join(' '),/Independent · P10.*Fixed stake/);
   } finally {
     if (api.listening) await new Promise(resolve => api.close(resolve));
     await pool.end();
