@@ -118,12 +118,13 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     const isolated = await fetch(url,{headers:{Authorization:'Bearer '+other}});
     assert.deepEqual((await isolated.json()).events,[]);
     await request('session/end',{id:sessionId});
+    await request('settings',{...limits,budget:1000,lossLimit:1000,autoClick:true,autoClickNumber:'prediction',autoClickAmount:1000});
     const multiId=randomUUID();
     const multi=await request('session/start-positions',{id:multiId,startBalance:1000,
       positions:{back:true,lay:'others'},positionProtocol:1});
     assert.equal(multi.session.limits.positions.lay,'others');
     const stamp=Date.now()+1;
-    const market={...snapshot,round:'MULTI1',odds:{...snapshot.odds,lay:{8:12.5,9:6,10:3.5,11:2.2}}};
+    const market={...snapshot,round:'MULTI1',odds:{...snapshot.odds,lay:{8:4,9:4,10:3.5,11:2.2}}};
     await request('browser/observation',{deviceId,captureId,observedAt:stamp,snapshot:market,attributeRounds:true});
     const payload={deviceId,sessionId:multiId,observedAt:stamp,round:market.round,execute:true};
     assert.equal((await request('auto-click/decision',payload)).shouldBet,false);
@@ -133,6 +134,7 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     assert.match(basketDecision.calculations.join(' '),/Planned.*lay.*Reserve.*Claim/);
     assert.ok(basketDecision.claimed,basketDecision.reason);
     assert.equal(basketDecision.basket.legs.length,4);
+    assert.ok(basketDecision.basket.legs.every(l=>l.amount===100));
     assert.equal((await request('auto-click/decision',payload)).shouldBet,false);
     const multiEvent={...event,round:market.round,sessionId:multiId,observedAt:stamp,
       receivedAt:stamp+10,submittedAt:stamp+20,finishedAt:stamp+50};
@@ -147,7 +149,7 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     await pool.query('UPDATE monitor_import_documents SET payload=payload WHERE account_id=$1',[accountId]);
     assert.equal((await decision()).reviewReceipt,true);
     await assert.rejects(request('auto-click/review',review),/changed/);
-    const stopped = await request('session/balance', { id: multiId, sequence: stamp + 1, balance: 900 });
+    const stopped = await request('session/balance', { id: multiId, sequence: stamp + 1, balance: 0 });
     assert.equal(stopped.session.end_reason, 'loss');
     assert.equal((await decision()).shouldBet, false);
     assert.equal((await request('session')).session, null);

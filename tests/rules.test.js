@@ -55,7 +55,7 @@ for (const [label, change, reason, stop] of [
   ['unknown player', x => x.settings.autoClickNumber = '12', /target/],
   ['prediction without history', x => { x.settings.autoClickNumber = 'prediction'; x.rounds = []; }, /history/],
   ['streak wait', x => { x.settings.autoClickSmartStreak = true; x.rounds.pop(); }, /waiting/],
-  ['streak exposure', x => { x.settings.autoClickSmartStreak = true; x.rounds.at(-1).n = 11; }, /risk|budget/],
+  ['streak exposure', x => { x.limits.lossLimit=20; x.settings.autoClickSmartStreak = true; x.rounds.at(-1).n = 11; }, /risk|budget/],
 ]) {
   test('backend skips ' + label, () => {
     const input = fixture();
@@ -82,7 +82,7 @@ test('deterministic fixed, prediction and streak decisions bind the session, clo
   input.settings.autoClickSmartStreakMult = 3;
   input.rounds.at(-1).n = 11;
   const streak = decidePlay(input);
-  assert.equal(streak.amount, 75);
+  assert.equal(streak.amount, 25);
   assert.equal(streak.number, 11);
 });
 
@@ -110,10 +110,16 @@ test('history mode uses live side bounds and checks Lay liability', () => {
   x.settings.autoClickNumber = 'auto';
   const odds = x.observation.snapshot.odds;
   odds.lay = { 8: 7, 9: 6.3, 10: 3.5, 11: 2.18 };
-  x.limits.lossLimit = 200;
+  x.settings.autoClickAmount=1000;
+  x.limits.budget=1000;
+  x.limits.lossLimit = 600;
   const lay = decidePlay(x);
   assert.equal(lay.side, 'lay', lay.reason);
   assert.equal(lay.maximumOdds, 7);
+  assert.equal(lay.amount,100);
+  x.settings.autoClickAmount=599;
+  assert.match(decidePlay(x).reason,/Lay liability/);
+  x.settings.autoClickAmount=1000;
   x.limits.lossLimit = 100;
   const rejected = decidePlay(x);
   assert.equal(rejected.shouldBet, false);
@@ -183,7 +189,7 @@ test('risk block explains the actual remaining allowance and re-evaluates new re
   x.session.start_balance=x.session.balance=x.observation.snapshot.balance=100515;
   x.limits.budget=100000;
   x.limits.lossLimit=500;
-  x.settings.autoClickSmartStreak=true;
+  x.rounds=Array.from({length:200},(_,i)=>({round:String(i),n:11}));
   const blocked=decidePlay(x);
   assert.equal(blocked.shouldBet,false);
   assert.match(blocked.reason,/Required ₹1000.00 · remaining ₹500.00/);
@@ -204,6 +210,7 @@ test('after-settlement mode allows full stake and stops at a settled loss, even 
   const checked=game.checkSettings({budget:100000,lossLimit:500,profitTarget:5,timeLimitMin:1,riskControls:flags});
   assert.equal(checked.ok,true);
   x.limits=x.session.limits=checked.settings;
+  x.rounds=Array.from({length:200},(_,i)=>({round:String(i),n:11}));
   assert.equal(decidePlay(x).amount,1000);
   assert.equal(sessionStop(x.session,100016,now),null);
   assert.equal(sessionStop(x.session,100015,now),'loss');
@@ -231,4 +238,23 @@ test('each session limit works independently with unrelated limits disabled',()=
     assert.equal(sessionStop({...fixture().session,limits:checked.settings},balance,now+60000),reason);
   }
   assert.equal(game.checkSettings({budget:20,lossLimit:10,riskControls:{afterSettlement:true}}).ok,false);
+});
+
+test('automatic sizing uses attributed history and prices, never a loss multiplier',()=>{
+  const x=fixture();
+  x.settings.autoClickAmount=1000;
+  x.limits={};
+  const logs=[];
+  x.trace=line=>logs.push(line);
+  assert.equal(decidePlay(x).amount,100);
+  x.rounds=Array.from({length:1000},(_,i)=>({round:String(i),n:i<600?11:10}));
+  const mid=decidePlay(x).amount;
+  assert.ok(mid>100 && mid<1000);
+  x.session.balance=x.observation.snapshot.balance=900;
+  assert.equal(decidePlay(x).amount,mid);
+  x.settings.historyCommissionPct=50;
+  assert.equal(decidePlay(x).amount,100);
+  assert.ok(logs.some(line=>line.includes('Automatic stake')));
+  x.rounds=Array.from({length:200},()=>({round:'same',n:11}));
+  assert.equal(decidePlay(x).amount,100);
 });

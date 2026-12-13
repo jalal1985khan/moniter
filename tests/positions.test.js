@@ -10,10 +10,10 @@ const odds={back:{8:11,9:5,10:3,11:2.08},lay:{8:12,9:6,10:3.5,11:2.18}};
 const plan={back:true,lay:'others'};
 function input() {
   const now=1800000000000;
-  return {now,settings:{autoClick:true,autoClickNumber:'11',autoClickAmount:100},
-    limits:{budget:200,lossLimit:100},session:{id:'session',started_at:now-1000,start_balance:500,balance:500,
+  return {now,settings:{autoClick:true,autoClickNumber:'11',autoClickAmount:1950},
+    limits:{budget:3000,lossLimit:1950},session:{id:'session',started_at:now-1000,start_balance:5000,balance:5000,
       limits:{positions:plan}},rounds:[],observation:{observed_at:now-1,snapshot:{
-        odds,round:'COMBO1',timer:18,results:[11,9,8,11,10],balance:500}},
+        odds,round:'COMBO1',timer:18,results:[11,9,8,11,10],balance:5000}},
     request:{round:'COMBO1',deviceId:'dev',observedAt:now-1,sessionId:'session',execute:true,positionProtocol:1}};
 }
 test('all four outcomes, partial-fill exposure, net commission and all subsets',()=>{
@@ -105,4 +105,17 @@ test('calculation reports explain actual gates and leave decisions unchanged',()
   x.request.receipt={marketRound:'OLD',observedAt:1,number:9,side:'lay'};
   x.rounds=[{n:11,t:2,quote:{round:'OLD'}}];
   assert.match(inspect(x),/Recovery · round OLD · winner P11/);
+});
+
+test('combination enforces the minimum per leg and reserves every Lay liability',()=>{
+  const x=input();
+  x.settings.autoClickAmount=1000;
+  assert.match(decidePlay(x).reason,/₹100 per bet/);
+  x.session.limits.positions={back:true,lay:[10]};
+  const b=decidePlay(x).basket;
+  assert.deepEqual(b.legs.map(l=>l.amount),[100,100]);
+  assert.equal(b.reserve,350);
+  x.rounds=Array.from({length:300},(_,i)=>({round:String(i),n:11}));
+  const strong=decidePlay(x).basket;
+  assert.ok(strong.reserve<=1000 && strong.reserve>350);
 });

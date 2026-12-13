@@ -1022,7 +1022,7 @@ ipcMain.handle('monitor:init', async () => {
 ipcMain.handle('monitor:save', async (_e, d) => {
   const was = !!(lastState && lastState.settings && lastState.settings.autoClick);
   // Turning auto-click on places real bets, so it gets the same native confirmation as the sidebar.
-  if (d.autoClick && !was && !await confirmBox('Enable Auto-click for new sessions?', `Starting a new session allows Auto-click to place real bets on ${pickLabel(d.autoClickNumber)} at ₹${Number(d.autoClickAmount)} per eligible round.`, 'Turn on')) return { ok: false };
+  if (d.autoClick && !was && !await confirmBox('Enable Auto-click for new sessions?', `Starting a new session allows Auto-click to place real bets on ${pickLabel(d.autoClickNumber)} up to ₹${Number(d.autoClickAmount)} per eligible round.`, 'Turn on')) return { ok: false };
   if (backendSessions) {
     try {
       const limits = Object.fromEntries(sessionLimitFields.map(key => [key, Number(d[key] ?? 0)]));

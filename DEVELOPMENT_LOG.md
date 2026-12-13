@@ -166,3 +166,10 @@ Supersedes the unused 1.0.12 build. desktop/risk-controls.js, monitor and sessio
 
 ## 1.0.13 release handoff
 Paired desktop, shared rules, receipt tracking and tests with backend 67a647f. Serial release rerun passed all 174 tests including PostgreSQL. Production deployment is left to the operator. Deploy both main branches together and verify settings in a new demo session. Live execution remains unverified.
+
+## Automatic sizing · 2026-12-13
+backend/sizing.js, rules.js and positions.js use the configured amount as a per-round ceiling including Lay exposure. Desktop monitor and confirmation describe the cap. Size from the weakest conservative fee-adjusted historical EV, with 100 unique attributed rounds needed to increase beyond minimum. Double positive EV to interpolate the range, apply streak boost within cap and round intermediate increments down to ₹100. Single caps below ₹100 stay smaller. Combinations skip unless each leg can stake ₹100. This heuristic has no demonstrated predictive advantage.
+Updated rules, positions and PostgreSQL fixtures. Serial node --test --test-concurrency=1 tests/*.test.js tests/postgres-demo.js passed 176/176. Local only, no live orders or deployment. Next verify calculation traces in demo with a ₹1,000 cap before release.
+
+## Automatic sizing release handoff
+Paired desktop wording and fixtures with backend 15cab35. Rules, positions and PostgreSQL tests passed again before push. Deployment remains with the operator. Verify demo sizing before live use.

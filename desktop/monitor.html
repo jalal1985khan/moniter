@@ -72,7 +72,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
     <div class="grid">
       <label>Target number
         <select name="autoClickNumber"><option value="auto">History-based (may skip)</option><option value="prediction">Prediction-based (every round)</option><option value="8">Player 8</option><option value="9">Player 9</option><option value="10">Player 10</option><option value="11">Player 11</option></select></label>
-      <label>Stake per bet (₹)<input name="autoClickAmount" type="number" min="1" step="any" placeholder="e.g. 100"></label>
+      <label>Maximum per round (₹)<small>Automatic sizing from ₹100 up to your cap. Smaller single caps stay fixed. Combinations require ₹100 each including room for Lay liability.</small><input name="autoClickAmount" type="number" min="1" step="any" placeholder="e.g. 100"></label>
     </div>
     <details id="exchangeFee">
       <summary>Exchange fee (optional)</summary>
@@ -95,7 +95,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
     <div class="grid indent" id="streak">
       <label>Boosted bet on
         <select name="autoClickSmartStreakTrigger"><option value="2">2nd 11 (after 1st 11)</option><option value="3">3rd 11 (after 2nd 11)</option></select></label>
-      <label>Multiplier (×)<small>10 = 10× the amount</small><input name="autoClickSmartStreakMult" type="number" min="1" step="any" placeholder="10"></label>
+      <label>Multiplier (×)<small>Boosts positive sizing within the cap</small><input name="autoClickSmartStreakMult" type="number" min="1" step="any" placeholder="10"></label>
     </div>
   </fieldset>
 </div>
