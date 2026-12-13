@@ -496,7 +496,9 @@ label.f small{color:var(--muted)}
         <input name="autoClickAmount" type="number" min="1" step="any" placeholder="e.g. 100">
       </label>
     </div>
-    <label class="row" style="font-size:13px;align-items:flex-start"><input name="autoClickPauseAfterLoss" type="checkbox" style="width:auto;flex:0 0 auto;margin-top:3px"> <span><b>After any losing bet, pause auto-click</b><small style="display:block">Resumes after two prediction hits. If the last bet cannot be verified, check My Bet before re-enabling Auto-click.</small></span></label>
+    <label class="row" style="font-size:13px;align-items:flex-start"><input name="autoClickPauseAfterLoss" type="checkbox" style="width:auto;flex:0 0 auto;margin-top:3px"> <span><b>After any losing bet, pause auto-click</b><small style="display:block">Resumes after the selected number of prediction hits. If the last bet cannot be verified, check My Bet before re-enabling Auto-click.</small></span></label>
+    <label>Prediction hits to resume <input name="autoClickRecoveryTarget" type="number" required min="1" max="100" step="1" value="2"></label>
+    <button type="button" id="resetRecovery">Reset pause</button><small id="resetNote" role="status"></small>
     <label class="row" style="font-size:13px;align-items:flex-start"><input name="autoClickSmartStreak" type="checkbox" style="width:auto;flex:0 0 auto;margin-top:3px"> <span><b>Smart 11-streak (boosted bet on 2nd/3rd 11, then 10 after 11)</b><small style="display:block">Waits if needed, places boosted bet on your chosen 11th streak round, then resets to base amount and watches 10 after 11.</small></span></label>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:4px 0 8px">
       <label class="f">Trigger boosted bet on

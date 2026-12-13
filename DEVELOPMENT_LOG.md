@@ -140,3 +140,29 @@ Updated lib/clicker.js to preserve the observed cutoff reason when the capture p
 
 ## Main branch release follow-up
 Included the remaining public dashboard changes, design metadata, Mac documentation and overlay tests. JavaScript syntax checked. The production readiness endpoint responded but SSH timed out. Verify both deployed Git revisions before restarting the service.
+
+## Mac 1.0.8 build
+Built desktop/dist/release-1.0.8 from de0dadb for arm64 using electron-builder with extraMetadata.version=1.0.8. Verified app metadata, bundled source comparisons, ad hoc signature and ZIP integrity. Six position and journal checks passed. No installation or live execution. Next step is to install the app and verify a demo session.
+
+## Calculation log · Mac 1.0.9
+Backend diagnostics/calculations.js, server.js, rules.js, positions.js and shared lib/edge.js emit bounded opt-in calculation lines. Root server.js adds execution and receipt steps. desktop/main.js and activity.js expose them in the existing Activity log for both views. Logs retain up to 60 activity entries per window, cleared on exit. No schema or strategy changes.
+Serial suite passed 165/165 with PostgreSQL and simulated game fixtures. Rechecked both desktop views after adding review details. Verified locally signed Apple Silicon build and ZIP under desktop/dist/release-1.0.9. Regenerate preview with node scripts/preview-calculations.js > desktop/dist/release-1.0.9/preview.html (3 synthetic examples, 90 rows verified in Chrome).
+Local only. Release both repositories together and update the desktop. An older backend returns summary reasons only. No live bet or production verification.
+
+## Confirmed Back and Lay receipts · Mac 1.0.10
+lib/confirmed-bets.js, lib/store.js and server.js append verified single positions and each verified combination leg to account-local confirmed-bets.ndjson. desktop/main.js, preload.js, live.html, toolbar.html and history.html show session counts and stakes, current-round positions, cumulative Lay liability and paged dated confirmations across local sessions. No historical reconstruction or external/manual bet import. Times are local confirmation times.
+After fixing the no-session cache guard, the serial suite passed 167/167 including tests/confirmed-bets.test.js and tests/edge-betting.test.js. Verified local ad hoc signature, packaged files and ZIP under desktop/dist/release-1.0.10. Sample overlay.png and history.png use synthetic data. No deployment or live wager. Next step is to install this build and check the strip in a demo session. Detailed backend calculation traces still require the paired server changes.
+
+## Recovery controls and result attribution · Mac 1.0.11
+Monitor settings and dashboard now support 1–100 prediction hits (default 2) and Reset pause on Save. lib/game.js validates the target. backend/server.js and backend/rules.js persist and enforce the reset using server time. server.js mirrors the pause without clearing receipt review. Updated desktop activity, settings, sidebar and session messages. The desktop detects the actual RidersExch card32 page after lobby navigation and forwards its table flag to the server. Faster embedded closed-table updates and transition reporting preserve evidence for the existing short-gap rule. Ambiguous or conflicting results still require review.
+170/170 tests passed serially including the 503 ms gap replay for wins and losses, PostgreSQL settings, recovery and desktop controls. Verified local 1.0.11 arm64 signature, bundled files and ZIP. No production push, installation, live wager or session change. Next step is to deploy both repositories, then install desktop and validate actual capture with a demo table. No schema changes.
+
+## Windows 1.0.11
+desktop/windows.cjs and desktop/package.json build assisted NSIS installers and portable ZIPs with npm run dist:win and npm run dist:win:arm64 from desktop. Outputs in desktop/dist/release-1.0.11/windows include SHA256SUMS.txt. Packages use the HTTPS login and exclude Mac-specific server.json and the old forced process shutdown script. Verified PE architectures, app version, source contents, compressed payloads and matching ZIP/installer executables and asars. Unsigned local builds. Next step is a Windows demo install and runtime check on each architecture. No deployment or live bet.
+
+## Session limit choices · Desktop 1.0.13
+Supersedes the unused 1.0.12 build. desktop/risk-controls.js, monitor and session forms expose separate budget, loss, profit, time and 2× switches and a settlement-only option. lib/game.js normalizes disabled values. backend/server.js saves choices in the existing JSON limits and freezes them on start. lib/edge.js keeps preflight checks for legacy sessions and uses reached thresholds for settlement-only sessions. desktop/main.js skips automatic balance reporting during unresolved execution in this mode. Other execution safeguards stay in place. One loss can exceed an enabled threshold.
+174/174 passed serially including PostgreSQL and full-stake overshoot. Three UI tests rerun after final wording changes. Ad hoc Mac build and unsigned Windows x64 and ARM64 installers and ZIPs verified under desktop/dist/release-1.0.13. No Windows runtime or live game testing. Local only. Deploy paired root and backend changes before using the new desktop, then verify controls in a demo session. No schema change.
+
+## 1.0.13 release handoff
+Paired desktop, shared rules, receipt tracking and tests with backend 67a647f. Serial release rerun passed all 174 tests including PostgreSQL. Production deployment is left to the operator. Deploy both main branches together and verify settings in a new demo session. Live execution remains unverified.

@@ -29,6 +29,7 @@ footer{border-top:1px solid var(--line);padding:10px 22px 14px}
 button{all:unset;cursor:default;padding:7px 16px;border-radius:7px;background:#273241;color:var(--text);font-weight:600}
 button.primary{background:var(--accent);color:#fff}
 button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#sessionRisk .check{margin:3px 0;display:flex;align-items:center;gap:6px}#sessionRisk .grid{row-gap:0}#sessionRisk input{width:auto}#sessionRisk{margin:0 0 14px;padding:12px;border-radius:8px;background:#101924}
 </style></head>
 <body>
 <form id="f" style="display:contents">
@@ -37,11 +38,23 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
   <p class="sub">Saved on your server. The monitor warns you the moment you reach any limit.</p>
 
   <fieldset><legend>Your limits</legend>
-    <div class="grid">
-      <label>Budget (₹)<small>Most you're ready to spend</small><input name="budget" type="number" min="1" step="any" required></label>
+    <div id="sessionRisk">
+  <b>Limits for the next session</b>
+  <div class="grid">
+    <label class="check"><input type="checkbox" data-risk="budget">Budget</label>
+    <label class="check"><input type="checkbox" data-risk="lossLimit">Stop-loss</label>
+    <label class="check"><input type="checkbox" data-risk="profitTarget">Profit target</label>
+    <label class="check"><input type="checkbox" data-risk="timeLimitMin">Time limit</label>
+    <label class="check"><input type="checkbox" data-risk="target2x">Stop at 2× balance</label>
+  </div>
+  <label class="check"><input type="checkbox" data-risk="afterSettlement">Check loss limits after settlement only</label>
+  <small role="status" style="color:#ffcf79;display:block;margin-bottom:10px"></small>
+</div>
+  <div class="grid">
+      <label>Budget (₹)<small>Session loss threshold</small><input name="budget" type="number" min="1" step="any" required></label>
       <label>Stop-loss (₹)<small>Stop when down this much</small><input name="lossLimit" type="number" min="1" step="any" required></label>
-      <label>Profit target (₹)<small>0 = no target</small><input name="profitTarget" type="number" min="0" step="any"></label>
-      <label>Time limit (minutes)<small>0 = no limit</small><input name="timeLimitMin" type="number" min="0" step="1"></label>
+      <label>Profit target (₹)<small>Stop at this profit</small><input name="profitTarget" type="number" min="0" step="any"></label>
+      <label>Time limit (minutes)<small>Stop after this time</small><input name="timeLimitMin" type="number" min="0" step="1"></label>
     </div>
     <label class="check"><input name="alarmSound" type="checkbox"><span>Sound an alarm when a limit is reached</span></label>
   </fieldset>
@@ -54,7 +67,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
   </fieldset>
 
   <fieldset><legend>Auto-click</legend>
-    <p id="backendPracticeNote" hidden>Automated real-money orders are unavailable in this backend. Practice runs separately.</p>
+    <p id="backendPracticeNote" hidden>Auto-click can place real bets. Practice runs separately.</p>
     <label class="check"><input name="autoClick" type="checkbox"><span><b>Auto-click during new sessions</b> <span class="real">REAL BETS</span></span></label>
     <div class="grid">
       <label>Target number
@@ -72,8 +85,13 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
       <label id="feeRate" hidden>Fee rate (%)<input name="historyCommissionPct" type="number" min="0" max="100" step="any" aria-describedby="commissionStatus"></label>
       <small id="commissionStatus" role="status"></small>
     </details>
-    <label class="check"><input name="autoClickPauseAfterLoss" type="checkbox"><span><b>Pause after any losing bet</b><small>Resumes after two prediction hits. If the last bet cannot be verified, check My Bet before re-enabling Auto-click.</small></span></label>
-    <label class="check"><input name="autoClickSmartStreak" type="checkbox"><span><b>Smart 11-streak</b><small>Boosted bet on the 2nd or 3rd 11 in a row, then back to the base amount, watching 10 after 11.</small></span></label>
+    <label class="check"><input name="autoClickPauseAfterLoss" type="checkbox"><span><b>Pause after any losing bet</b><small>Resumes after the selected number of correct predictions. Hits need not be consecutive. If the last bet cannot be verified, check My Bet before re-enabling Auto-click.</small></span></label>
+    <div class="grid indent" id="recovery">
+      <label>Prediction hits to resume<input type="number" name="autoClickRecoveryTarget" min="1" max="100" step="1" required value="2"></label>
+      <button type="button" id="resetRecovery">Reset pause</button>
+    </div>
+    <small class="indent" id="recoveryNote" role="status"></small>
+    <label class="check"><input name="autoClickSmartStreak"  type="checkbox"><span><b>Smart 11-streak</b><small>Boosted bet on the 2nd or 3rd 11 in a row, then back to the base amount, watching 10 after 11.</small></span></label>
     <div class="grid indent" id="streak">
       <label>Boosted bet on
         <select name="autoClickSmartStreakTrigger"><option value="2">2nd 11 (after 1st 11)</option><option value="3">3rd 11 (after 2nd 11)</option></select></label>
@@ -86,11 +104,22 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
   <div class="actions"><button type="button" id="cancel">Cancel</button><button class="primary" type="submit">Save</button></div>
 </footer>
 </form>
+<script src="risk-controls.js"></script>
 <script>
+let applyRisk;
 const f = document.getElementById('f');
-const NUM = ['budget', 'lossLimit', 'profitTarget', 'timeLimitMin', 'newestSide', 'autoClickNumber', 'autoClickAmount', 'autoClickSmartStreakTrigger', 'autoClickSmartStreakMult'];
+let resetPending=false, supported=true;
+const NUM = ['autoClickRecoveryTarget','budget', 'lossLimit', 'profitTarget', 'timeLimitMin', 'newestSide', 'autoClickNumber', 'autoClickAmount', 'autoClickSmartStreakTrigger', 'autoClickSmartStreakMult'];
 const BOOL = ['alarmSound', 'autoReconnect', 'autoOpenGame', 'autoClick', 'autoClickPauseAfterLoss', 'autoClickSmartStreak'];
+const resetButton=document.getElementById('resetRecovery');
 const sync = () => {
+  const enabled=f.autoClickPauseAfterLoss.checked;
+  if (!enabled) resetPending=false;
+  f.autoClickRecoveryTarget.disabled=resetButton.disabled=!enabled || !supported;
+  resetButton.textContent=resetPending?'Undo reset':'Reset pause';
+  document.getElementById('recoveryNote').textContent=!supported?'Update the backend to configure recovery.':!enabled?'':resetPending
+    ? 'Save to restart the pause at 0/'+f.autoClickRecoveryTarget.value+'. Only new hits will count.'
+    : 'Reset starts a fresh pause on Save. Previous receipts still require review.';
   for (const el of document.querySelectorAll('#streak select,#streak input')) el.disabled = !f.autoClickSmartStreak.checked;
   const fee = f.historyCommissionPct.value;
   const historyBased = f.autoClickNumber.value === 'auto';
@@ -115,6 +144,8 @@ window.desktop.monitorInit().then(s => {
   f.autoClickAmount.value = s.autoClickAmount > 0 ? s.autoClickAmount : '';
   f.historyCommissionPct.value = s.historyCommissionPct ?? '';
   f.feeChoice.value = s.historyCommissionPct == null ? 'unknown' : Number(s.historyCommissionPct) === 0 ? 'none' : 'known';
+  supported=s.recoveryControls!==false;
+  f.autoClickRecoveryTarget.value=s.autoClickRecoveryTarget??2;
   f.autoClickPauseAfterLoss.checked = s.autoClickPauseAfterLoss === true;
   f.autoClickSmartStreak.checked = s.autoClickSmartStreak === true;
   f.autoClickSmartStreakTrigger.value = String(s.autoClickSmartStreakTrigger || 3);
@@ -123,11 +154,15 @@ window.desktop.monitorInit().then(s => {
   if (s.backendAttribution) {
     document.getElementById('backendPracticeNote').hidden = false;
   }
+  applyRisk=setupRiskControls(f,s);
   f.budget.focus();
 }).catch(error => {
   document.getElementById('err').textContent = error.message;
   f.querySelector('[type=submit]').disabled = true;
 });
+resetButton.onclick=()=>{resetPending=!resetPending;sync();};
+f.autoClickRecoveryTarget.oninput=sync;
+f.autoClickPauseAfterLoss.onchange=sync;
 f.autoClickSmartStreak.onchange = sync;
 f.historyCommissionPct.oninput = sync;
 f.feeChoice.onchange = sync;
@@ -136,7 +171,10 @@ document.getElementById('cancel').onclick = () => window.close();
 document.addEventListener('keydown', e => { if (e.key === 'Escape') window.close(); });
 f.onsubmit = async e => {
   e.preventDefault();
+  if(!applyRisk) return;
   const data = Object.fromEntries(NUM.map(k => [k, f[k].value]));
+  data.resetRecovery=resetPending;
+  data.autoClickRecoveryTarget=Number(data.autoClickRecoveryTarget||2);
   data.historyCommissionPct = f.feeChoice.value === 'none' ? 0
     : f.feeChoice.value === 'known' ? f.historyCommissionPct.value : null;
   for (const k of BOOL) data[k] = f[k].checked;
@@ -144,6 +182,7 @@ f.onsubmit = async e => {
   data.autoClickSmartStreakMult = Number(data.autoClickSmartStreakMult || 10);
   if (data.autoClick && !(Number(data.autoClickAmount) > 0)) { document.getElementById('err').textContent = 'Enter the auto-click amount (₹), or untick auto-click.'; f.autoClickAmount.focus(); return; }
   document.getElementById('err').textContent = '';
+  applyRisk(data);
   const r = await window.desktop.monitorSave(data);
   if (!r.ok && r.error) document.getElementById('err').textContent = r.error;
 };

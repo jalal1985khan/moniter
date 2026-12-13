@@ -56,6 +56,7 @@ const backendAttribution = backendSessions && (loginRequired || backendProfile.a
 let loginWin, signedIn = false, loginBusy = false, signedInAccount = null;
 let remoteSession = null, remotePastSessions = [], sessionPoll, sessionPollBusy = false, remoteSessionRevision = 0;
 let observationInFlight = false, nextObservationAt = 0;
+let sentReading = null;
 let backendCaptureState = null;
 let backendCaptureId = null;
 // The app's native screens, one view each: { history: WebContentsView, ... }.
@@ -302,7 +303,7 @@ function summarize(st) {
     timer: c.timer,
     url: st.url || '',
     practiceActive: st.practice?.active === true,
-    lastConfirmedBet: st.autoClick?.enabled ? st.autoClick.lastConfirmedBet : null,
+    confirmed: st.autoClick?.confirmed,
     limit: s && s.reached ? s.reached : null,    // a session limit reached (loss / profit / time)
   };
 }
@@ -347,6 +348,12 @@ let lastAcceptedAt = 0, observationIssue = '', sessionIssue = false, decisionSta
 function activitySnapshot(st) {
   const ac = st.autoClick || {}, action = ac.lastAction, capture = st.capture || {};
   return {
+    riskBlocked: !!(ac.enabled && action?.riskBlocked && action.round===capture.round && !ac.receiptHold && !ac.waitingForPrediction),
+    calculation: ac.calculation,
+    reviewPositions: ac.review?.receipt?.basket?.legs?.slice(0,4).map(l=>({side:l.side,number:l.number,amount:l.amount,price:l.price})),
+    reviewSide: ac.review?.receipt?.side, reviewNumber: ac.review?.receipt?.number, reviewAmount: ac.review?.receipt?.amount,
+    reviewMatched: ac.review?.receipt?.matched?.length,
+    reviewCount: ac.review?.receipt?.basket?.legs?.length,
     backend: backendSessions, session: !!(backendSessions ? remoteSession : st.session?.active),
     configured: ac.configured, enabled: ac.enabled, hold: ac.receiptHold, holdReason: ac.receiptHoldReason,
     reviewRound: ac.review?.receipt?.marketRound, waiting: ac.waitingForPrediction, round: capture.round, capture: capture.status,
@@ -376,7 +383,7 @@ const NATIVE_DATA = {
     const best = win ? [8, 9, 10, 11].reduce((a, b) => (win[b] > win[a] ? b : a)) : null;
     const P = st.practice;
     return { embedded: true, activity: activitySnapshot(st), capture: { status: c.status, timer: c.timer, balance: c.balance },
-      lastConfirmedBet: st.autoClick?.enabled ? st.autoClick.lastConfirmedBet : null,
+      confirmed: st.autoClick?.confirmed, receiptHold: st.autoClick?.receiptHold,
       values: (st.values || []).slice(-21), total: st.total, latest: st.recent && st.recent[0],
       liveValues: live.length, liveBestHits: live.filter(v => v === best).length, win,
       back: (st.odds && st.odds.back) || (st.tableOdds && st.tableOdds.back) || null, tableOdds: st.tableOdds,
@@ -385,7 +392,7 @@ const NATIVE_DATA = {
   dashboard: st => ({ odds: { win: st.odds && st.odds.win }, values: (st.values || []).slice(-1), liveValues: st.liveValues, total: st.total, latest: lastCalc && lastCalc.latest }),
   charts: st => ({ session: st.session, settings: st.settings, values: st.values, total: st.total, win: st.odds && st.odds.win, pastSessions: st.pastSessions }),
   odds: st => ({ odds: st.odds, calc: lastCalc && lastExact && { obs: lastCalc.obs, exact: lastExact.exact, cardNames: lastExact.cardNames } }),
-  history: st => ({ values: st.values, gaps: st.gaps, total: st.total, pastSessions: st.pastSessions }),
+  history: st => ({ confirmedCount:st.autoClick?.confirmed?.total, values: st.values, gaps: st.gaps, total: st.total, pastSessions: st.pastSessions }),
   practice: st => ({ practice: st.practice, practiceMethods: st.practiceMethods, settings: st.settings,
     balance: st.capture && st.capture.balance, odds: { win: st.odds && st.odds.win } }),
   predictions: st => ({
@@ -690,7 +697,7 @@ async function sideAct(name, data = {}) {
         if (!outcome) return { ok: false };
         const resultLabel = { won: 'won', lost: 'lost', void: 'void or never placed' }[outcome];
         const detail = outcome === 'lost' && current.autoClick.pauseAfterLoss
-          ? 'Auto-click will wait for two prediction hits before considering another wager.'
+          ? 'Auto-click will wait for the configured number of prediction hits before considering another wager.'
           : 'If enabled, Auto-click may place real wagers from the next eligible round.';
         if (!await confirmBox('Record the previous wager as ' + resultLabel + '?',
             detail + ' This will not change your balance or place a bet now.', 'Confirm review')) return { ok: false };
@@ -764,6 +771,11 @@ async function backendRequest(pathname, body, format = 'json') {
 
 async function backendSessionLimits(settings) {
   const body = settings && Object.fromEntries(sessionLimitFields.map(key => [key, Number(settings[key] ?? 0)]));
+  if (settings?.riskControls) {
+    if (backendSessions && !(await backendRequest('/v1/settings')).riskControlsSupported)
+      throw Error('Update the backend before saving session risk controls.');
+    body.riskControls=settings.riskControls;
+  }
   const result = await backendRequest('/v1/settings/session-limits', body);
   return result?.limits;
 }
@@ -785,7 +797,11 @@ async function reportBrowserObservation(snapshot, frame) {
       });
     })?.catch(()=>console.warn('Visual verification unavailable.'));
   }
-  if (!backendSessions || !syncState || observationInFlight || observedAt < nextObservationAt) return;
+  if (!backendSessions || !syncState || observationInFlight) return;
+  // A table transition can last less than the normal one-second polling interval.
+  const reading = JSON.stringify([captureId,snapshot.round,snapshot.marketClosed,snapshot.disconnected,snapshot.results]);
+  if (observedAt < nextObservationAt && (!snapshot.ridersCard32 || observationIssue || reading===sentReading)) return;
+  sentReading=reading;
   observationInFlight = true;
   nextObservationAt = observedAt + 1000;
   try {
@@ -879,7 +895,9 @@ async function refreshBackendSession() {
     let { session } = await backendRequest('/v1/session');
     if (revision !== remoteSessionRevision) return;
     const capture = (backendAttribution ? backendCaptureState : lastState)?.capture;
-    if (session && capture?.status === 'live' && Number.isFinite(capture.balance) &&
+    // The exchange can debit an open stake before reporting the result.
+    const pending = session?.limits?.riskControls?.afterSettlement && lastState?.autoClick?.unsettled;
+    if (session && !pending && capture?.status === 'live' && Number.isFinite(capture.balance) &&
         capture.lastSnapshotAt > Math.max(Number(session.balance_sequence), Date.parse(session.started_at))) {
       ({ session } = await backendRequest('/v1/session/balance', {
         id: session.id, balance: capture.balance, sequence: capture.lastSnapshotAt,
@@ -909,7 +927,7 @@ function openSession(typed) {
   if (sessionWin && !sessionWin.isDestroyed()) { sessionWin.focus(); return; }
   sessionTyped = typed;
   sessionWin = new BrowserWindow({
-    width: 540, height: 520, resizable: false, title: 'Start session', parent: win || undefined, modal: !!win,
+    width: 560, height: 750, minHeight: 460, resizable: true, title: 'Start session', parent: win || undefined, modal: !!win,
     backgroundColor: '#151c25', show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -994,8 +1012,8 @@ function openMonitor() {
 
 ipcMain.handle('monitor:init', async () => {
   if (backendSessions) {
-    const { settings } = await backendRequest('/v1/settings');
-    return { ...settings, backendAttribution };
+    const { settings, recoveryControls } = await backendRequest('/v1/settings');
+    return { ...settings, backendAttribution, recoveryControls:!!recoveryControls };
   }
   const settings = lastState?.settings || null;
   const limits = await backendSessionLimits();
@@ -1008,8 +1026,14 @@ ipcMain.handle('monitor:save', async (_e, d) => {
   if (backendSessions) {
     try {
       const limits = Object.fromEntries(sessionLimitFields.map(key => [key, Number(d[key] ?? 0)]));
-      await backendRequest('/v1/settings', { ...d, ...limits });
-      await post('/api/settings', { ...d, ...limits });
+      if (d.riskControls || d.resetRecovery || Number(d.autoClickRecoveryTarget ?? 2)!==2) {
+        const info = await backendRequest('/v1/settings');
+        if (d.riskControls && !info.riskControlsSupported) throw Error('Update the backend before saving session risk controls.');
+        if (!info.recoveryControls) throw Error('Update the backend before changing the pause or resetting it.');
+      }
+      const {settings:saved} = await backendRequest('/v1/settings', { ...d, ...limits });
+      if (d.resetRecovery && !Number.isSafeInteger(saved?.recoveryResetAt)) throw Error('The server did not confirm the pause reset.');
+      await post('/api/settings', { ...d, ...limits, recoveryResetAt:saved?.recoveryResetAt });
       if (monitorWin) monitorWin.close();
       return { ok: true };
     } catch (error) {
@@ -1026,6 +1050,11 @@ ipcMain.handle('monitor:save', async (_e, d) => {
 });
 
 // ------------------------------------------------------------------ history (native)
+ipcMain.handle('history:confirmed', (event,offset) => {
+  if (event.sender !== natives.history?.webContents || !connected) return null;
+  return localMonitor?.confirmedPage(offset) ?? null;
+});
+
 ipcMain.handle('history:strategy-review', async event => {
   if (event.sender.id !== natives.predictions?.webContents.id || !connected) return null;
   const deviceId = captureDeviceId();
@@ -1180,7 +1209,9 @@ function layout() {
   sidebar.setBounds({ x: 0, y: TOOLBAR_H, width: SIDEBAR_W, height: h });
   const body = { x: SIDEBAR_W, y: TOOLBAR_H, width: Math.max(0, width - SIDEBAR_W), height: h };
   notice.setBounds(body);
-  game?.view.setBounds(body);
+  // The game is a separate native view above live.html. Leave its receipt strip visible.
+  const strip = tab === 'live' && game?.active ? 58 : 0;
+  game?.view.setBounds({...body,y:body.y+strip,height:Math.max(0,h-strip)});
   for (const v of Object.values(natives)) v.setBounds(body);
   if (tab === 'dashboard' && natives.live && natives.dashboard) {
     const footerHeight = overviewExpanded ? Math.round(Math.min(body.height * 0.43, 330)) : 86;

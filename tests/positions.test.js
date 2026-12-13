@@ -78,3 +78,31 @@ test('partial execution stops on weak evidence, reconciliation uses aggregate P&
   const outcome=reconcile({number:8,side:'lay',marketRound:'M',observedAt:1,basket:lay},[{n:9,t:2,quote:{round:'M'}}],3);
   assert.equal(outcome.lost,true);
 });
+
+test('calculation reports explain actual gates and leave decisions unchanged',()=>{
+  const {calculations}=require('../backend/diagnostics/calculations');
+  function inspect(x) {
+    const report=calculations();
+    const original=decidePlay(x);
+    const result=decidePlay({...x,trace:report.trace});
+    assert.deepEqual(result,original);
+    const log=report.finish(result).join('\n');
+    assert.ok(log.includes(result.reason));
+    assert.doesNotMatch(log,/private-device/);
+    return log;
+  }
+  const x=input();
+  x.request.deviceId='private-device';
+  x.settings.autoClickNumber='auto';
+  x.session.limits.positions='history';
+  x.rounds=Array.from({length:200},(_,i)=>({round:'A'+i,t:i,n:11,device_id:'private-device'}));
+  const log=inspect(x);
+  for(const name of ['Model P8','Model P11','Lay EV','Bias P11','Transitions','Combination sample','Reserve','Projected net'])
+    assert.ok(log.includes(name),name+' missing from '+log);
+  x.observation.snapshot.timer=5;
+  assert.match(inspect(x),/not evaluated/);
+  assert.doesNotMatch(inspect(x),/Model P11/);
+  x.request.receipt={marketRound:'OLD',observedAt:1,number:9,side:'lay'};
+  x.rounds=[{n:11,t:2,quote:{round:'OLD'}}];
+  assert.match(inspect(x),/Recovery · round OLD · winner P11/);
+});

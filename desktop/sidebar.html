@@ -159,7 +159,7 @@ function render() {
     $('net').textContent = net == null ? '–' : (net > 0 ? '+' : '') + money(net);
     $('net').className = 'big ' + (net > 0 ? 'pos' : net < 0 ? 'neg' : '');
     $('lossBar').style.width = Math.min(100, (s2.lossUsed || 0) * 100) + '%';
-    $('lossLbl').textContent = `${money(Math.max(0, -(net || 0)))} of ${money(st.lossLimit)}`;
+    $('lossLbl').textContent = !st.lossLimit?'Off':`${money(Math.max(0, -(net || 0)))} of ${money(st.lossLimit)}`;
     $('targetBar').style.width = Math.min(100, (s2.targetDone || 0) * 100) + '%';
     $('targetLbl').textContent = st.profitTarget ? `${money(Math.max(0, net || 0))} of ${money(st.profitTarget)}` : 'none';
     const mins = s2.minutes || 0;
@@ -192,7 +192,7 @@ function render() {
       bet.number && 'P' + bet.number, bet.amount && money(bet.amount)].filter(Boolean).join(' · ') : '';
     showMsg([reason, details, 'Check the earlier wager in My Bet. A new prediction hit cannot settle it.'].filter(Boolean).join(' '), 'warn');
   }
-  else if (waiting) showMsg(a?.error || 'Paused after a loss. Waiting for two prediction hits.', 'warn');
+  else if (waiting) showMsg(a?.error || 'Paused after a loss. Waiting for the configured prediction hits.', 'warn');
   else if (enabled && a) {
     const ago = Math.round((Date.now() - a.at) / 1000), when = ago < 60 ? `${ago}s ago` : `${Math.round(ago / 60)}m ago`;
     if (a.ok && a.number != null && a.amount != null) { $('acMsg').textContent = `✓ Bet confirmed in My Bet: Player ${a.number}${a.detail && a.detail.detail ? ' at ' + a.detail.detail.odds : ''}, ₹${a.amount}. (${when})`; $('acMsg').className = 'note pos'; }
@@ -203,9 +203,11 @@ function render() {
 
   // Limits
   $('limits').innerHTML = st ? [
-    ['Budget', money(st.budget)], ['Stop-loss', money(st.lossLimit)],
+    ['Budget', st.budget?money(st.budget):'Off'], ['Stop-loss', st.lossLimit?money(st.lossLimit):'Off'],
     ['Profit target', st.profitTarget ? money(st.profitTarget) : 'none'],
     ['Time limit', st.timeLimitMin ? st.timeLimitMin + ' min' : 'none'],
+    ['2× target',st.riskControls?.target2x===false?'Off':'On'],
+    ['Loss check',st.riskControls?.afterSettlement?'After settlement':'Before submission'],
     ['Alarm sound', st.alarmSound ? 'on' : 'off'],
     ['Auto-reconnect', st.autoReconnect !== false ? `on${c.reconnects ? ` · ${c.reconnects}×` : ''}` : 'off'],
   ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('') : '<span>Not set yet</span><span></span>';

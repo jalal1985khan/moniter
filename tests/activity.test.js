@@ -22,11 +22,19 @@ test('activity journal shows waits, holds, errors, stale updates and verified re
     await send({hold:true,holdReason:'unmatched-result'});
     assert.match(await activity.locator('summary').innerText(),/Check My Bet/);
     await activity.locator('summary').click();
+    assert.match(await activity.locator('ol').innerText(),/New decisions blocked pending review/);
     if (file === 'sidebar') {
       assert.match(await page.locator('#acMsg').innerText(),/PREV1/);
       await page.locator('#reviewBet').click();
       assert.deepEqual(await page.evaluate(()=>window.reviewCall),['reviewReceipt',{id:'demo-id'}]);
     }
+    const blocked={riskBlocked:true,action:{at:Date.now(),round:'ROUND1',error:'Required ₹1000 · remaining ₹500.'},
+      calculation:{round:'ROUND1',at:123,lines:['Risk exceeds limit']}};
+    await send(blocked);
+    assert.equal(await activity.locator('strong').innerText(),'Skipped');
+    await send({...blocked,calculation:{...blocked.calculation,at:456}});
+    assert.equal(await activity.locator('.math').count(),1);
+    await activity.locator('button').click();
     await send({session:false});
     if (file === 'sidebar') assert.ok(await page.locator('#reviewBet').isHidden());
     assert.match(await activity.locator('#reason').innerText(),/No active session/);
@@ -48,9 +56,73 @@ test('activity journal shows waits, holds, errors, stale updates and verified re
     await send({action:{at:Date.now(),round:'ROUND1',ok:true,number:11,amount:25}});
     assert.match(await activity.locator('summary').innerText(),/Confirmed/);
     assert.ok(await activity.locator('li').first().isVisible());
+    const calculation={round:'ROUND1',at:Date.now(),lines:['Model P11 <img src=x>','Lay EV −1%']};
+    await send({calculation});
+    await activity.locator('.math summary').click();
+    assert.match(await activity.locator('.math').innerText(),/Model P11/);
+    calculation.lines.push('Receipt verified');
+    await send({calculation});
+    assert.equal(await activity.locator('.math').count(),1);
+    assert.equal(await activity.locator('img').count(),0);
+    assert.match(await activity.locator('.math').innerText(),/Receipt verified/);
     await activity.locator('button').click();
     assert.equal(await activity.locator('li').count(),1);
     assert.deepEqual(errors,[]);
     await page.close();
   }
+});
+
+test('monitor settings edits the recovery target and stages reset only on Save',async t=>{
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:550,height:710}});
+  await page.addInitScript(()=>{
+    window.desktop={monitorInit:async()=>({budget:500,lossLimit:100,autoClickPauseAfterLoss:true,recoveryControls:true}),
+      monitorSave:async data=>{window.saved=data;return {ok:true};}};
+  });
+  await page.goto(pathToFileURL(require.resolve('../desktop/monitor.html')).href);
+  const target=page.locator('[name=autoClickRecoveryTarget]');
+  assert.equal(await target.inputValue(),'2');
+  await page.locator('[name=autoClick]').check();
+  await page.locator('[name=autoClickAmount]').fill('1000');
+  assert.match(await page.locator('#sessionRisk small').innerText(),/settled loss/);
+  await page.locator('[data-risk=budget]').uncheck();
+  await page.locator('[data-risk=target2x]').uncheck();
+  assert.equal(await page.locator('[name=budget]').isDisabled(),true);
+  await page.locator('[name=autoClickAmount]').fill('100');
+
+  await target.fill('4');
+  await page.locator('#resetRecovery').click({timeout:3000});
+  assert.match(await page.locator('#recoveryNote').innerText(),/0\/4/);
+  assert.equal(await page.evaluate(()=>window.saved),undefined);
+  await page.locator('#resetRecovery').click();
+  assert.equal(await page.locator('#resetRecovery').innerText(),'Reset pause');
+  await page.locator('#resetRecovery').click();
+  if(process.env.V32_PREVIEW_DIR) await page.locator('#recovery').screenshot({path:process.env.V32_PREVIEW_DIR+'/pause.png'});
+  await page.locator('[type=submit]').click();
+  const saved=await page.evaluate(()=>window.saved);
+  assert.equal(saved.resetRecovery,true);
+  assert.equal(saved.budget,0);
+  assert.equal(saved.riskControls.target2x,false);
+  assert.equal(saved.riskControls.afterSettlement,true);
+  assert.equal(saved.autoClickRecoveryTarget,4);
+});
+
+test('start session restores saved switches and sends exactly those choices',async t=>{
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:560,height:710}});
+  const flags={budget:false,lossLimit:true,profitTarget:false,timeLimitMin:false,target2x:false,afterSettlement:true};
+  await page.addInitScript(riskControls=>{
+    window.desktop={sessionInit:async()=>({settings:{autoClick:true,budget:0,lossLimit:500,riskControls},backendSessions:true,balance:100515}),
+      sessionSubmit:async d=>{window.saved=d;return {ok:true};}};
+  },flags);
+  await page.goto(pathToFileURL(require.resolve('../desktop/session.html')).href);
+  assert.equal(await page.locator('[name=budget]').isDisabled(),true);
+  assert.equal(await page.locator('[data-risk=target2x]').isChecked(),false);
+  assert.ok(await page.locator('#practiceNote').isHidden());
+  assert.match(await page.locator('#realAutoNote').innerText(),/real Auto-click/);
+  if(process.env.V32_RISK_SCREEN) await page.screenshot({path:process.env.V32_RISK_SCREEN});
+  await page.locator('[type=submit]').click();
+  assert.deepEqual(await page.evaluate(()=>window.saved.riskControls),flags);
 });

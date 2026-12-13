@@ -86,9 +86,15 @@ body{display:flex;flex-direction:column;padding:10px 14px;box-sizing:border-box}
 @keyframes confettiFall{0%{transform:translateY(0) rotate(0deg);opacity:1}100%{transform:translateY(360px) rotate(540deg);opacity:0}}
 @media (prefers-reduced-motion:reduce){.ov-timer.low{animation:none}.ov-card{transition:none}.confetti-piece{display:none}}
 @container (max-width:560px){.ov{position:static;margin-top:8px}}
+#positions{box-sizing:border-box;flex:none;height:52px;margin:-6px -4px 5px;padding:5px 9px;background:#111e2c;border:1px solid #304052;border-radius:7px;font:12px/20px system-ui;font-variant-numeric:tabular-nums;overflow:auto;white-space:nowrap}
+#positions .back{color:#8ccaff} #positions .lay{color:#ffaac2}
+#positions .label{color:#a9bbcc;margin-right:10px}
+#positions span{margin-right:12px}
+#positions .warning{color:#ffd087}
 </style>
 </head>
 <body>
+<div id="positions" role="status" hidden></div>
 <div class="top"><h2>Live view</h2><div class="ctl">
   <button class="gbtn" id="gBack" hidden title="Go back a page in the game window">‹ Back</button>
   <button class="gbtn" id="gReload" hidden title="Reload the game window">Reload</button>
@@ -101,7 +107,7 @@ body{display:flex;flex-direction:column;padding:10px 14px;box-sizing:border-box}
 <div class="wrap-live">
   <div class="preview" id="preview"><img id="previewImage" alt="Live game preview" hidden><div class="empty" id="previewMessage">Starting monitor…</div></div>
   <div class="ov-timer" id="timer" hidden><span class="lbl"><b id="tIcon">⏳</b><span id="tLbl">BETS CLOSE</span></span><span class="digits" id="tDigits"></span></div>
-  <div class="bet-receipt" id="betReceipt" role="status" hidden></div>
+
   <div class="ov" id="ov" hidden><div id="reveal"></div><div id="body"></div></div>
 </div>
 <script>
@@ -144,10 +150,28 @@ function render() {
   }
   control(false);
   timer(c, on);
-  const receipt = $('betReceipt'), bet = on && S?.lastConfirmedBet;
-  receipt.hidden = !bet;
-  const betText = bet ? `Last confirmed bet · Player ${bet.number} · ${money(bet.amount)}` : '';
-  if (receipt.textContent !== betText) receipt.textContent = betText;
+  const panel=$('positions'), ledger=S?.confirmed;
+  panel.hidden=!ledger;
+  if(ledger) {
+    const current=ledger.current || [];
+    const compact=n=>'₹'+Number(n).toLocaleString('en-IN',{maximumFractionDigits:2});
+    const totals=['back','lay'].map(side=>{
+      const a=ledger[side];
+      return '<span class="'+side+'">'+(side==='back'?'Back':'Lay')+' '+a.count+' · '+compact(a.amount)+'</span>';
+    }).join('');
+    const latest=current.at(-1);
+    const stamp=r=>new Date(r.at).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    const legs=current.map(r=>'<span title="Confirmed '+esc(stamp(r))+'" class="'+(r.side==='lay'?'lay':'back')+'">'+
+      (r.side==='lay'?'Lay':'Back')+' P'+Number(r.number)+' '+compact(r.amount)+'</span>').join('');
+    const html='<div><span class="label">'+(ledger.active?'Session · verified stakes':'No active session')+'</span>'+totals+
+      '<span>Lay liability '+(ledger.lay.liability==null?'—':compact(ledger.lay.liability))+'</span>'+
+      (latest?'<span class="label">Last '+esc(stamp(latest))+'</span>':'')+
+      (ledger.saveFailed?'<span class="warning">History save failed</span>':'')+'</div>'+
+      '<div><span class="label">Round '+esc(ledger.round||'—')+'</span>'+
+      (legs||'No confirmed bets')+
+      (S.receiptHold?' <span class="warning">Review required</span>':S.activity?.phase==='receipt'?' · Awaiting receipt':'')+'</div>';
+    if(panel.dataset.key!==html) { panel.dataset.key=html; panel.innerHTML=html; }
+  }
   celebrate(on);
   overlay(on);
 }

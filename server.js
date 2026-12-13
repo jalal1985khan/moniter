@@ -98,7 +98,8 @@ function createMonitor({
   let tableOdds = store.loadTableOdds(); // The latest odds read from the table: {back, lay, odd, even, at}. // Practice autoplay: pretend bets scored on real results.
   const imported = new Set(rounds.map(row => row.syncId).filter(Boolean));
   let url = store.loadUrl();
-  const usesRidersCard32 = () => /^https?:\/\/(?:www\.)?ridersexch\.com\/casino\/card32(?:[/?#]|$)/i.test(url);
+  let observedCard32 = false;
+  const usesRidersCard32 = () => observedCard32 || /^https?:\/\/(?:www\.)?ridersexch\.com\/casino\/card32(?:[/?#]|$)/i.test(url);
   let capture = { status: 'stopped', note: 'Enter the game address and click Start capture.', lastSnapshotAt: 0, lastRoundAt: 0, round: null, balance: null, timer: null, side: null };
   let lastStrip = null; // The "Last Result" row as last read, in page order.
   let pendingGapReason = null, lastReadableStripAt = 0;
@@ -109,6 +110,7 @@ function createMonitor({
   const receiptHoldMessage = backendPlay
     ? 'Auto-click paused. Check My Bet, then choose Review previous bet in the sidebar.'
     : 'Auto-click paused: the last submission or its result could not be verified. Check My Bet before turning Auto-click off and back on.';
+  const receipts = require('./lib/confirmed-bets').ledger(store);
   const betTracking = store.loadBetTracking();
   const executionLog=journal(betTracking, data=>store.saveBetTracking(data),backendExecution);
   executionLog.recover();
@@ -137,6 +139,11 @@ function createMonitor({
     // Earlier versions kept the reason only. Never infer a receipt from the latest pick.
     holdBetForReview(settings.autoClickReceiptHoldReason || 'unknown');
   }
+  let calculation = null;
+  function recordStep(round, text) {
+    if (calculation?.round === round && calculation.lines.length < 100)
+      calculation.lines.push(String(text).slice(0,350));
+  }
   let lastAutoClickRound = null, lastAutoClickAction = settings?.autoClickReceiptHold
     ? { ok: false, error: receiptHoldMessage } : null, autoClicking = false;
   let timedRound = null, market = null;
@@ -147,6 +154,7 @@ function createMonitor({
   let settledQuoteRound = null;
   const unchangedStripMarkets = new Set();
   let autoClickWaitingForPrediction = !!(settings && settings.autoClickWaitingForPrediction);
+  const recoveryTarget = () => settings?.autoClickRecoveryTarget ?? 2;
   let autoClickRecoveryHits = 0;
   const pendingConfirmedBets = betTracking.pending;
   const clients = new Set(), viewers = new Set();
@@ -184,16 +192,20 @@ function createMonitor({
       pastSessions: store.loadFinishedSessions().slice(-30).reverse(),
       practice, practiceMethods: [V32.AUTO, ...Object.keys(V32.SYSTEMS)], tableOdds,
       autoClick: {
+        unsettled: !!(pendingConfirmedBets.length || betTracking.submitting || clickInProgress || settings?.autoClickReceiptHold),
         phase: betTracking.submitting ? 'receipt' : autoClicking && clickInProgress ? 'preparing' : null,
         configured: !!settings?.autoClick,
         enabled: autoClickEnabled(),
         number: (settings && settings.autoClickNumber) || 'auto',
         amount: (settings && settings.autoClickAmount > 0) ? settings.autoClickAmount : null,
         pauseAfterLoss: !!(settings && settings.autoClickPauseAfterLoss),
+        recoveryTarget: recoveryTarget(),
         waitingForPrediction: autoClickWaitingForPrediction,
         receiptHold: !!settings?.autoClickReceiptHold,
         review: betTracking.review || null,
         receiptHoldReason: settings?.autoClickReceiptHold ? settings.autoClickReceiptHoldReason : null,
+        confirmed: receipts.summary(session,capture.round),
+        calculation,
         lastAction: lastAutoClickAction,
         lastConfirmedBet: lastConfirmedAutoBet,
       },
@@ -263,22 +275,22 @@ function createMonitor({
           at: Date.now(), ok: false, number: null, amount: null,
           error: settings?.autoClickReceiptHold
             ? receiptHoldMessage
-            : `Auto-click paused after a loss. Watching & analysing until auto-prediction hits 2 times (0/2).`,
+            : `Auto-click paused after a loss. Prediction hits: 0/${recoveryTarget()}.`,
         };
       } else if (gate.matched) {
         autoClickRecoveryHits++;
-        if (autoClickRecoveryHits >= 2) {
+        if (autoClickRecoveryHits >= recoveryTarget()) {
           autoClickRecoveryHits = 0;
           setAutoClickWaitingForPrediction(false);
           lastAutoClickAction = {
             at: Date.now(), ok: true, number: null, amount: null,
             error: null,
-            note: 'Two predictions matched captured results. The loss pause has cleared.',
+            note: 'Prediction target reached. The loss pause has cleared.',
           };
         } else {
           lastAutoClickAction = {
             at: Date.now(), ok: false, number: null, amount: null,
-            error: `Auto-click paused after a loss. Watching & analysing: 1/2 prediction hits.`,
+            error: `Auto-click paused after a loss. Prediction hits: ${autoClickRecoveryHits}/${recoveryTarget()}.`,
           };
         }
       } else if (!gate.waiting && autoClickWaitingForPrediction) {
@@ -321,7 +333,7 @@ function createMonitor({
       return;
     }
     const bal = session.balance ?? capture.balance;
-    if (Number.isFinite(session.startBalance) && session.startBalance > 0 &&
+    if (settings.riskControls?.target2x!==false && Number.isFinite(session.startBalance) && session.startBalance > 0 &&
         Number.isFinite(bal) && bal >= session.startBalance * 2) {
       raiseLimitAlarm('target2x', '2x bankroll target reached.');
       if (embedded) desktopAutoClickSession = null;
@@ -379,6 +391,8 @@ function createMonitor({
   function onSnapshot(snap, observedAt = Date.now()) {
     if (!snap || typeof snap !== 'object') return;
     const now = observedAt;
+    // The address entered at startup may be the lobby. Use only the host-checked table flag.
+    observedCard32 = snap.ridersCard32 === true;
     const observedRound = snap.round ? String(snap.round).slice(0, 40) : null;
     const roundChanged = !!(observedRound && observedRound !== capture.round);
     const patch = { lastSnapshotAt: now };
@@ -800,22 +814,30 @@ function createMonitor({
     const page = embedded?.page() || gamePage || castPage || context?.pages()[0];
     if (!page || stopping) return { ok: false, error: 'The game window is not open. Start capture first.' };
     if (clickInProgress) return { ok: false, error: 'A game action is already in progress.' };
+    const receiptSession = session;
     clickInProgress = true;
     if (autoClicking) broadcast();
     try {
       const targetFrame = await Clicker.findGameFrame(page, gameFrame);
       if (!targetFrame) return { ok: false, error: 'The game frame could not be found in the browser window.' };
-      return await Clicker.executeClick(targetFrame, number, amount, {
+      recordStep(expectedRound, `Preparing · ${side} P${number} · ₹${amount} · expected price ${side==='lay'?maximumOdds:minimumOdds}`);
+      const response = await Clicker.executeClick(targetFrame, number, amount, {
         odds: tableOdds, side, submissionTimeLeft, expectedRound, minimumOdds, maximumOdds, cutoff, strictReceipt:!!combination,
         beforeSubmit() {
           if (backendPlay) betTracking.submission = { ...combination, number, amount, side, marketRound: expectedRound, observedAt: betTracking.execution?.observedAt ?? Date.now() };
+          recordStep(expectedRound, `Submission check passed · ${side} P${number} · awaiting receipt`);
           executionLog.submitted();
           betTracking.submitting = true;
           broadcast();
           store.saveBetTracking(betTracking);
         },
       });
+      if (!combination && response.ok && response.verified)
+        receipts.record(receiptSession,expectedRound,{side,number:Number(number),amount:Number(amount),price:response.detail?.odds});
+      recordStep(expectedRound, `Receipt · ${side} P${number} · ${classify(response)} · ${response.receipt?.via || response.error || 'no evidence reported'}`);
+      return response;
     } catch (error) {
+      recordStep(expectedRound, 'Execution interrupted · receipt uncertain');
       return { ok: false, error: error.message, unconfirmed: true };
     } finally {
       clickInProgress = false;
@@ -966,7 +988,7 @@ function createMonitor({
     // Do not submit on the market visible while the user was reviewing.
     lastAutoClickRound = capture.round;
     lastAutoClickAction = { ok: true, at, round: capture.round,
-      note: autoClickWaitingForPrediction ? 'Review saved. Waiting for two prediction hits.'
+      note: autoClickWaitingForPrediction ? `Review saved. Prediction hits: 0/${recoveryTarget()}.`
         : 'Review saved. Waiting for the next round.' };
     broadcast();
     return { ok: true };
@@ -988,7 +1010,9 @@ function createMonitor({
     if (!current()) return;
     autoClicking = true;
     try {
+      const requestedAt = Date.now();
       const decision = await backendPlay({
+        calculations:true,
         ...observation, execute: true, positionProtocol:1, sessionArmed: desktopAutoClickSession === session,
         receiptHold: !!settings.autoClickReceiptHold,
         receipt: pendingConfirmedBets[0],
@@ -997,7 +1021,14 @@ function createMonitor({
         waitingForPrediction: autoClickWaitingForPrediction && betTracking.lossAt == null,
         resultGap: !!(observation.resultGap || pendingGapReason || capture.resultGapPending),
       });
+      const at = Date.now();
+      calculation = {at,round:roundKey,lines:[
+        `Decision API · ${at-requestedAt} ms · observation age at response ${at-observation.observedAt} ms`,
+        ...(Array.isArray(decision?.calculations) ? decision.calculations.slice(0,74).filter(x=>typeof x==='string').map(x=>x.slice(0,350))
+          : ['Detailed calculations unavailable from this server.',decision?.reason || (decision?.shouldBet?'Approved':'No approval')]),
+      ]};
       if (!current()) {
+        recordStep(roundKey,'Cancelled · desktop context changed before execution');
         if (decision?.claimed && decision.round===roundKey && decision.observedAt===observation.observedAt &&
             decision.sessionId===observation.sessionId) {
           executionLog.begin(observation);
@@ -1017,7 +1048,7 @@ function createMonitor({
           holdBetForReview('combination-incomplete',recovered);
         } else if (decision.backendHold) holdBetForReview('backend-review', null, decision.backendHold);
         else holdBetForReview('unmatched-result', pendingConfirmedBets.shift());
-        lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, error: receiptHoldMessage };
+        lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, error: decision.reason || receiptHoldMessage };
         return;
       }
       const settled = decision?.settledRound && decision.settledRound === pendingConfirmedBets[0]?.marketRound;
@@ -1029,8 +1060,16 @@ function createMonitor({
       } else if (settled) store.saveBetTracking(betTracking);
       if (decision?.shouldBet !== true) {
         if (decision?.stopReason) raiseLimitAlarm(decision.stopReason, decision.reason);
+        const reason = decision?.reason || 'Backend decision unavailable.';
+        const legacy = 'This bet risk exceeds the remaining session loss budget.';
+        const riskBlocked = reason.startsWith(legacy);
+        // Older servers omit the evaluated liability. Label settings separately.
+        const error = reason === legacy
+          ? 'Risk exceeds remaining loss allowance. Base stake ₹'+config.autoClickAmount+
+            ' · session stop-loss ₹'+(betSession.settings?.lossLimit || '—')+'.'
+          : reason;
         lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false,
-          stopReason: decision?.stopReason, error: decision?.reason || 'Backend decision unavailable.' };
+          stopReason: decision?.stopReason, riskBlocked, error };
         return;
       }
       const { number: num, amount: amt, side, minimumOdds, maximumOdds, expiresAt, cutoff } = decision;
@@ -1055,12 +1094,14 @@ function createMonitor({
         else return expiresAt - now;
         return 0;
       };
+      recordStep(roundKey,`Claim validated · ${expiresAt-Date.now()} ms remaining · cutoff ${cutoff}s`);
       executionLog.begin(observation);
       // A bound claim is consumed even when it arrives too late to use.
       lastAutoClickRound = roundKey;
       if (!submissionTimeLeft()) {
         lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, skipped: true,
           error: submissionTimeLeft.reason + ' No bet submitted.' };
+        recordStep(roundKey,lastAutoClickAction.error);
         executionLog.finish(classify(lastAutoClickAction));
         return;
       }
@@ -1071,7 +1112,9 @@ function createMonitor({
           leg.number,leg.amount,leg.side,submissionTimeLeft,roundKey,
           leg.side==='back'?leg.price:null,leg.side==='lay'?leg.price:null,cutoff,receipt
         ),matched=>{
+          receipts.record(betSession,roundKey,matched.at(-1));
           receipt.matched=matched;
+          broadcast();
           betTracking.submission={...receipt};
           store.saveBetTracking(betTracking);
         });
@@ -1087,6 +1130,8 @@ function createMonitor({
         const status=complete?'verified':result.matched.length?'partial':classify(result);
         if(betTracking.execution) betTracking.execution.legs=basket.legs.map((_,i)=>
           i<result.matched.length?'verified':i===result.matched.length?classify(result):'not-attempted');
+        recordStep(roundKey,`Combination · ${result.matched.length}/${basket.legs.length} receipts verified · ${status}`);
+        if (!complete) recordStep(roundKey,result.error||receiptHoldMessage);
         executionLog.finish(status);
         return;
       }
@@ -1094,6 +1139,9 @@ function createMonitor({
         generation, betSession, afterRoundCount, cutoff, observedAt: observation.observedAt });
       executionLog.finish(classify(lastAutoClickAction?.detail));
     } catch (error) {
+      if (calculation?.round===roundKey && calculation?.at>=observation.observedAt)
+        recordStep(roundKey,'Execution error · '+error.message);
+      else calculation={at:Date.now(),round:roundKey,lines:['Decision request failed · '+error.message]};
       executionLog.finish(betTracking.submitting?'uncertain':'failed');
       lastAutoClickAction = { at: Date.now(), round: roundKey, ok: false, failed: true, error: error.message };
     } finally {
@@ -1110,7 +1158,7 @@ function createMonitor({
     if (settings.autoClickPauseAfterLoss && autoClickWaitingForPrediction) {
       lastAutoClickAction = {
         at: Date.now(), ok: false,
-        error: `Auto-click paused after a loss. Waiting for two prediction hits (${autoClickRecoveryHits}/2).`,
+        error: `Auto-click paused after a loss. Prediction hits: ${autoClickRecoveryHits}/${recoveryTarget()}.`,
       };
       broadcast();
       return;
@@ -1660,11 +1708,22 @@ function createMonitor({
       if (pathname === '/api/show') return json(200, await showWindow());
       if (pathname === '/api/input') { const r = await remoteInput(body); return json(r.ok ? 200 : 400, r); }
       if (pathname === '/api/settings') {
-        const r = V32.checkSettings({historyCommissionPct: settings?.historyCommissionPct, ...body});
+        const r = V32.checkSettings({historyCommissionPct: settings?.historyCommissionPct,
+          autoClickRecoveryTarget:settings?.autoClickRecoveryTarget, ...body});
         if (!r.ok) return json(400, r);
-        const wasWaiting = autoClickWaitingForPrediction;
-        const receiptHold = !!settings?.autoClickReceiptHold &&
-          !(embedded && !backendPlay && !body.syncOnly && !settings.autoClick && r.settings.autoClick);
+        const reset = body.resetRecovery===true && !body.syncOnly;
+        if(reset && (!r.settings.autoClickPauseAfterLoss || (backendPlay && !Number.isSafeInteger(body.recoveryResetAt))))
+          return json(400,{ok:false,error:'Enable pause after loss and confirm the reset on the server.'});
+        if(reset) {
+          autoClickRecoveryHits=0;
+          betTracking.lossAt=backendPlay ? body.recoveryResetAt : Date.now();
+          store.saveBetTracking(betTracking);
+          lastAutoClickAction={at:Date.now(),round:capture.round,ok:false,
+            error:'Pause restarted. Prediction hits: 0/'+(r.settings.autoClickRecoveryTarget??2)+'.'};
+        }
+        const wasWaiting = reset || autoClickWaitingForPrediction;
+        const receiptHold = !!settings?.autoClickReceiptHold && (reset ||
+          !(embedded && !backendPlay && !body.syncOnly && !settings.autoClick && r.settings.autoClick));
         settings = {...r.settings, autoClickReceiptHold: receiptHold,
           ...(receiptHold && settings.autoClickReceiptHoldReason ? {autoClickReceiptHoldReason: settings.autoClickReceiptHoldReason} : {}),
           autoClickWaitingForPrediction: wasWaiting && r.settings.autoClickPauseAfterLoss};
@@ -1796,6 +1855,7 @@ function createMonitor({
       if (embedded?.page() && !stopping && frame) return reconnect(frame);
     },
     onEmbeddedNavigation: page => setTimeout(() => autoOpenGame(page), 4000),
+    confirmedPage: receipts.page,
     roundsFrom: (offset, limit) => rounds.slice(offset, offset + limit),
     gamePages: () => (context ? context.pages() : []), // For the end-to-end tests.
     clickNumberAndAmount: (num, amt) => clickGameNumberAndAmount(num, amt),

@@ -18,6 +18,7 @@ function createEmbedded(captureFile, report, reportNavigation, partition = 'pers
   const script = `
     (() => {
       if (!window.__v32Capture) {
+        window.__v32EmbeddedReader = true;
         window.__v32Report = snapshot => { window.__v32Pending = snapshot; };
         ${capture}
       }
@@ -96,6 +97,8 @@ function createEmbedded(captureFile, report, reportNavigation, partition = 'pers
               balance: Number.isFinite(snapshot.balance) ? snapshot.balance : null,
               odds: snapshot.odds,
               timer: Number.isFinite(snapshot.timer) ? snapshot.timer : null,
+              ridersCard32: [wc.getURL(),found.frame.url].some(address =>
+                /^https?:\/\/(?:www\.)?ridersexch\.com\/casino\/card32(?:[/?#]|$)/i.test(address)),
               marketClosed: snapshot.marketClosed === true,
               disconnected: snapshot.disconnected === true,
             }, wrap(found.frame));

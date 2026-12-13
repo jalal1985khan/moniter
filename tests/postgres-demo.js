@@ -35,6 +35,11 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     const limits = { budget: 500, lossLimit: 100, profitTarget: 200, timeLimitMin: 10 };
     await request('settings', { ...limits, autoClick: true, autoClickNumber: 'prediction', autoClickAmount: 25 });
     assert.equal((await request('settings')).settings.autoClickAmount, 25);
+    const reset=await request('settings',{...limits,autoClickPauseAfterLoss:true,autoClickRecoveryTarget:3,resetRecovery:true});
+    assert.ok(Number.isSafeInteger(reset.settings.recoveryResetAt));
+    assert.equal((await request('settings')).settings.autoClickRecoveryTarget,3);
+    assert.equal((await request('settings')).settings.recoveryResetAt,reset.settings.recoveryResetAt);
+    await request('settings',{...limits,autoClick:true,autoClickNumber:'prediction',autoClickAmount:25,autoClickRecoveryTarget:2});
     const results = [8, 9, 10, 11, 9];
     const items = results.map((n, i) => ({ t: Date.now() - 10000 + i, n }));
     await request('rounds', { deviceId, offset: 0, items });
@@ -123,7 +128,9 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     const payload={deviceId,sessionId:multiId,observedAt:stamp,round:market.round,execute:true};
     assert.equal((await request('auto-click/decision',payload)).shouldBet,false);
     payload.positionProtocol=1;
+    payload.calculations=true;
     const basketDecision=await request('auto-click/decision',payload);
+    assert.match(basketDecision.calculations.join(' '),/Planned.*lay.*Reserve.*Claim/);
     assert.ok(basketDecision.claimed,basketDecision.reason);
     assert.equal(basketDecision.basket.legs.length,4);
     assert.equal((await request('auto-click/decision',payload)).shouldBet,false);
@@ -144,6 +151,18 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     assert.equal(stopped.session.end_reason, 'loss');
     assert.equal((await decision()).shouldBet, false);
     assert.equal((await request('session')).session, null);
+    const riskControls={budget:false,lossLimit:true,profitTarget:false,timeLimitMin:false,target2x:false,afterSettlement:true};
+    const riskId=randomUUID();
+    await request('settings',{...limits,riskControls,autoClickAmount:1000,autoClick:true});
+    assert.deepEqual((await request('settings')).settings.riskControls,riskControls);
+    const stored=(await request('settings/session-limits')).limits;
+    assert.equal(stored.budget,0);
+    await request('settings/session-limits',stored);
+    const active=(await request('session/start',{id:riskId,startBalance:1000})).session;
+    assert.deepEqual(active.limits.riskControls,riskControls);
+    await request('settings/session-limits',limits);
+    assert.equal((await request('session/balance',{id:riskId,sequence:stamp+10,balance:2010})).session.ended_at,null);
+    assert.equal((await request('session/balance',{id:riskId,sequence:stamp+20,balance:800})).session.end_reason,'loss');
   } finally {
     if (api.listening) await new Promise(resolve => api.close(resolve));
     await pool.end();

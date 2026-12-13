@@ -868,3 +868,26 @@ test('a slow round that later loses readings discards its pending price', async 
     await m.close();
   }
 });
+
+test('lobby navigation keeps a closed card32 quote through a 503 ms strip interruption',async()=>{
+  const dir=tmp();
+  fs.writeFileSync(path.join(dir,'meta.json'),JSON.stringify({url:'https://ridersexch.com/'}));
+  const m=createMonitor({dataDir:dir,odds:ODDS});
+  const t=Date.now()-35000, results=[8,11,10,11,9,10,11,8,9,10];
+  try {
+    const send=(dt,s)=>m.onSnapshot({...s,ridersCard32:true},t+dt);
+    send(0,{round:'PRIOR1',timer:28,results,odds:{back:TEST_ODDS}});
+    send(28000,{round:'PRIOR1',timer:0,results,marketClosed:true});
+    send(28500,{round:'NEXT01',results:null});
+    send(29003,{round:'NEXT01',results:[...results.slice(1),11]});
+    const row=m.state().recent[0];
+    assert.equal(row.quote?.round,'PRIOR1');
+    assert.equal(row.stripRecoveryMs,503);
+    const {reconcile}=require('../backend/diagnostics/reconciliation');
+    for(const number of [10,11]){
+      const result=reconcile({marketRound:'PRIOR1',observedAt:t+1000,number,side:'back'},[row],Date.now());
+      assert.equal(result.lost,number!==11);
+      assert.equal(result.settledRound,'PRIOR1');
+    }
+  } finally {await m.close();}
+});

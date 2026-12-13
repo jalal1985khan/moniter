@@ -22,16 +22,29 @@ input:disabled,select:disabled{opacity:.4}
 button{all:unset;cursor:default;padding:7px 16px;border-radius:7px;background:#273241;color:var(--text);font-weight:600}
 button.primary{background:var(--accent);color:#fff}
 button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#sessionRisk .check{margin:3px 0;display:flex;align-items:center;gap:6px}#sessionRisk .grid{row-gap:0}#sessionRisk input{width:auto}#sessionRisk{margin:0 0 14px;padding:12px;border-radius:8px;background:#101924}
 </style></head>
 <body>
 <h1>Start session</h1>
 <p class="sub">Starting balance: <b id="bal">–</b></p>
 <form id="f">
+  <div id="sessionRisk">
+  <b>Limits for the next session</b>
   <div class="grid">
-    <label>Budget (₹) <small>most you'll spend</small><input name="budget" type="number" min="1" step="any" required></label>
+    <label class="check"><input type="checkbox" data-risk="budget">Budget</label>
+    <label class="check"><input type="checkbox" data-risk="lossLimit">Stop-loss</label>
+    <label class="check"><input type="checkbox" data-risk="profitTarget">Profit target</label>
+    <label class="check"><input type="checkbox" data-risk="timeLimitMin">Time limit</label>
+    <label class="check"><input type="checkbox" data-risk="target2x">Stop at 2× balance</label>
+  </div>
+  <label class="check"><input type="checkbox" data-risk="afterSettlement">Check loss limits after settlement only</label>
+  <small role="status" style="color:#ffcf79;display:block;margin-bottom:10px"></small>
+</div>
+  <div class="grid">
+    <label>Budget (₹) <small>loss threshold</small><input name="budget" type="number" min="1" step="any" required></label>
     <label>Stop-loss (₹) <small>stop when down this much</small><input name="lossLimit" type="number" min="1" step="any" required></label>
-    <label>Profit target (₹) <small>0 = none</small><input name="profitTarget" type="number" min="0" step="any"></label>
-    <label>Time limit (min) <small>0 = none</small><input name="timeLimitMin" type="number" min="0" step="1"></label>
+    <label>Profit target (₹) <small>profit to stop at</small><input name="profitTarget" type="number" min="0" step="any"></label>
+    <label>Time limit (min) <small>duration</small><input name="timeLimitMin" type="number" min="0" step="1"></label>
   </div>
   <label class="check"><input name="autoplay" type="checkbox" checked> <span><b>Start practice autoplay</b> with this session <span class="tag">PRETEND MONEY</span></span></label>
   <div class="grid" id="auto">
@@ -40,12 +53,14 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
     <label>Stake after a loss<select name="progression"><option value="flat">Same stake (flat)</option><option value="double">Double it (martingale)</option></select></label>
     <label>Stop after rounds <small>0 = none</small><input name="maxRounds" type="number" min="0" step="1"></label>
   </div>
-  <p class="note">Autoplay places pretend bets only, scored against the real results; nothing is sent to the game. Ending the session stops it.</p>
+  <p id="practiceNote" class="note">Autoplay places pretend bets only, scored against the real results; nothing is sent to the game. Ending the session stops it.</p>
   <p class="note" id="realAutoNote" hidden>Starting this session enables real Auto-click bets on eligible rounds using your Monitor settings.</p>
   <p class="err" id="err" role="alert"></p>
   <div class="actions"><button type="button" id="cancel">Cancel</button><button class="primary" type="submit">▶ Start session</button></div>
 </form>
+<script src="risk-controls.js"></script>
 <script>
+let applyRisk;
 const f = document.getElementById('f');
 const money = n => '₹' + Number(n).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const syncAuto = () => { for (const el of document.querySelectorAll('#auto input,#auto select')) el.disabled = !f.autoplay.checked; };
@@ -55,6 +70,7 @@ window.desktop.sessionInit().then(d => {
   const realAutoNote = document.getElementById('realAutoNote');
   const ac = d.autoClick || {};
   if (d.backendSessions) {
+    document.getElementById('practiceNote').hidden = true;
     f.autoplay.checked = false;
     f.autoplay.disabled = true;
     f.autoplay.closest('label').style.display = 'none';
@@ -65,17 +81,18 @@ window.desktop.sessionInit().then(d => {
     realAutoNote.hidden = false;
     realAutoNote.textContent = 'Starting a session will keep Auto-click paused. Check My Bet, then choose Review previous bet in the sidebar.';
   } else if (ac.pauseAfterLoss && ac.waitingForPrediction) {
-    realAutoNote.textContent = 'Auto-click is paused after a loss. The monitor is waiting for two prediction hits.';
+    realAutoNote.textContent = 'Auto-click is paused after a loss. The monitor is waiting for the configured prediction hits.';
   }
   if (d.backendSessions && !ac.receiptHold && !ac.waitingForPrediction) {
     realAutoNote.hidden = false;
-    realAutoNote.textContent = 'This session tracks its balance and limits on the backend.';
+    realAutoNote.textContent = st.autoClick ? 'Starting enables real Auto-click bets. The backend applies the session limits above.' : 'This session tracks its balance and limits on the backend.';
   }
   f.budget.value = st.budget || ''; f.lossLimit.value = st.lossLimit || '';
   f.profitTarget.value = st.profitTarget || 0; f.timeLimitMin.value = st.timeLimitMin || 0;
   f.method.value = pr.method || (d.methods || [])[0] || '';
   f.stake.value = pr.stake || ''; f.progression.value = pr.progression || 'flat'; f.maxRounds.value = pr.maxRounds || 0;
   document.getElementById('bal').textContent = d.balance > 0 ? money(d.balance) + (d.typed ? ' (typed)' : ' (live from the game)') : 'not read yet';
+  applyRisk=setupRiskControls(f,st);
   f.budget.focus();
   syncAuto();
 }).catch(error => {
@@ -87,8 +104,10 @@ document.getElementById('cancel').onclick = () => window.close();
 document.addEventListener('keydown', e => { if (e.key === 'Escape') window.close(); });
 f.onsubmit = async e => {
   e.preventDefault();
+  if(!applyRisk) return;
   const data = Object.fromEntries(['budget', 'lossLimit', 'profitTarget', 'timeLimitMin', 'method', 'stake', 'progression', 'maxRounds'].map(k => [k, f[k].value]));
   data.autoplay = f.autoplay.checked;
+  applyRisk(data);
   const r = await window.desktop.sessionSubmit(data);
   if (!r.ok) document.getElementById('err').textContent = r.error;
 };

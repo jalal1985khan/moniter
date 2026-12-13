@@ -1185,6 +1185,9 @@ test('server.js createMonitor enforces concurrency double-bet guard, target2x al
       side: 'lay',
     });
 
+    assert.equal(monitor.confirmedPage().lay.count,1);
+    assert.equal(monitor.confirmedPage().lay.amount,50);
+    assert.equal(monitor.confirmedPage().back.count,0);
     // Lay bet on Player 11 LOSES when Player 11 wins -> triggers autoClickPauseAfterLoss!
     monitor.onSnapshot({
       results: [...baseStrip.slice(1), 11],
@@ -1522,11 +1525,13 @@ test('desktop executes only a bound API approval, once, without local timing, st
       corrupt = true;
       await monitor.playObservation(request);
       assert.equal(monitor.state().autoClick.lastConfirmedBet, null);
+      assert.equal(monitor.confirmedPage().total,0);
       assert.match(monitor.state().autoClick.lastAction.error, /mismatched/);
       corrupt = false;
       await Promise.all([monitor.playObservation(request), monitor.playObservation(request)]);
       await monitor.playObservation(request);
       assert.equal(calls, 4);
+      assert.deepEqual(monitor.confirmedPage().back,{count:1,amount:50});
       assert.equal(monitor.state().autoClick.lastAction.ok, true, JSON.stringify(monitor.state().autoClick.lastAction));
       assert.deepEqual(monitor.state().autoClick.lastConfirmedBet, { number: 9, amount: 50, round });
     } finally {
@@ -1588,10 +1593,11 @@ test('desktop submits each approved position once and journals one combined rece
   const events=[];
   const monitor=createMonitor({dataDir:dir,embedded:{page:()=>game.page,close(){}},
     backendExecution:async e=>{events.push(e);return {ok:true};},
-    backendPlay:async ({observedAt,sessionId,round,positionProtocol})=>{
+    backendPlay:async ({observedAt,sessionId,round,positionProtocol,calculations})=>{
+      assert.equal(calculations,true);
       assert.equal(positionProtocol,1);
       claims++;
-      return {claimed:true,shouldBet:true,mode:'positions',basket,round,sessionId,observedAt,
+      return {calculations:['Reserve verified'],claimed:true,shouldBet:true,mode:'positions',basket,round,sessionId,observedAt,
         cutoff:5,expiresAt:observedAt+3000};
     }});
   t.after(async()=>{await monitor.close();fs.rmSync(dir,{recursive:true,force:true});});
@@ -1600,8 +1606,15 @@ test('desktop submits each approved position once and journals one combined rece
   await monitor.playObservation(request);
   await monitor.playObservation(request);
   assert.equal(claims,1);
+  const confirmed=monitor.state().autoClick.confirmed;
+  assert.equal(confirmed.back.count,1);
+  assert.equal(confirmed.lay.count,3);
+  assert.equal(confirmed.current.length,4);
+  assert.equal(confirmed.lay.amount,3*basket.legs[0].amount);
   assert.equal(events[0].status,'verified',JSON.stringify(monitor.state().autoClick.lastAction));
   assert.deepEqual(events[0].legs,Array(4).fill('verified'));
+  const lines=monitor.state().autoClick.calculation.lines;
+  assert.match(lines.join(' '),/Reserve verified.*Receipt · lay.*4\/4 receipts verified/);
   const saved=JSON.parse(fs.readFileSync(path.join(dir,'bet-tracking.json')));
   assert.equal(saved.pending.length,1);
   assert.deepEqual(saved.pending[0].matched,basket.legs);

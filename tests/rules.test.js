@@ -153,3 +153,82 @@ test('a reviewed loss survives a missing desktop acknowledgment until two new hi
   }
   assert.equal(decidePlay(x).shouldBet,true);
 });
+
+test('custom recovery goals count only hits after reset, without clearing a receipt hold',()=>{
+  for(const target of [1,3,5]){
+    const x=fixture();
+    Object.assign(x.settings,{autoClickPauseAfterLoss:true,autoClickRecoveryTarget:target,recoveryResetAt:now-500});
+    x.request.lossAt=now-5000;
+    x.rounds.push({t:now-490,n:11,gap:true});
+    for(let i=0;i<target;i++){
+      const d=decidePlay(x);
+      assert.equal(d.shouldBet,false);
+      assert.equal(d.lossAt,now-500);
+      assert.deepEqual(d.recovery,{hits:i,target});
+      x.rounds.push({t:now-400+i,n:game.autoPrediction(x.rounds.map(r=>r.n)).number});
+    }
+    x.request.receiptHold=true;
+    assert.match(decidePlay(x).reason,/Check My Bet/);
+    x.request.receiptHold=false;
+    assert.equal(decidePlay(x).shouldBet,true);
+  }
+  for(const target of [0,-2,101,1.5,true,'abc']){
+    assert.equal(game.checkSettings({budget:100,lossLimit:20,autoClickRecoveryTarget:target}).ok,false);
+  }
+});
+
+test('risk block explains the actual remaining allowance and re-evaluates new readings',()=>{
+  const x=fixture();
+  x.settings.autoClickAmount=1000;
+  x.session.start_balance=x.session.balance=x.observation.snapshot.balance=100515;
+  x.limits.budget=100000;
+  x.limits.lossLimit=500;
+  x.settings.autoClickSmartStreak=true;
+  const blocked=decidePlay(x);
+  assert.equal(blocked.shouldBet,false);
+  assert.match(blocked.reason,/Required ₹1000.00 · remaining ₹500.00/);
+  x.observation.snapshot.balance=100465;
+  x.session.balance=100465;
+  assert.match(decidePlay(x).reason,/remaining ₹450.00/);
+  x.settings.autoClickSmartStreak=false;
+  x.settings.autoClickAmount=450;
+  assert.equal(decidePlay(x).shouldBet,true);
+});
+
+test('after-settlement mode allows full stake and stops at a settled loss, even if it overshoots',()=>{
+  const {sessionStop}=require('../backend/rules');
+  const x=fixture();
+  x.session.start_balance=x.session.balance=x.observation.snapshot.balance=100515;
+  x.settings.autoClickAmount=1000;
+  const flags={budget:true,lossLimit:true,profitTarget:false,timeLimitMin:false,target2x:false,afterSettlement:true};
+  const checked=game.checkSettings({budget:100000,lossLimit:500,profitTarget:5,timeLimitMin:1,riskControls:flags});
+  assert.equal(checked.ok,true);
+  x.limits=x.session.limits=checked.settings;
+  assert.equal(decidePlay(x).amount,1000);
+  assert.equal(sessionStop(x.session,100016,now),null);
+  assert.equal(sessionStop(x.session,100015,now),'loss');
+  assert.equal(sessionStop(x.session,99515,now),'loss');
+  assert.equal(sessionStop(x.session,201030,now+3600000),null);
+  x.observation.snapshot.balance=99515;
+  assert.equal(decidePlay(x).stopReason,'loss');
+  x.observation.snapshot.balance=100515;
+  x.settings.autoClickAmount=101000;
+  assert.equal(decidePlay(x).shouldBet,false);
+  x.settings.autoClickAmount=1000;
+  x.request.receiptHold=true;
+  assert.equal(decidePlay(x).shouldBet,false);
+  x.request.receiptHold=false;
+  x.observation.snapshot.timer=4;
+  assert.equal(decidePlay(x).shouldBet,false);
+});
+test('each session limit works independently with unrelated limits disabled',()=>{
+  const {sessionStop}=require('../backend/rules');
+  const flags={budget:false,lossLimit:false,profitTarget:false,timeLimitMin:false,target2x:false,afterSettlement:true};
+  for(const [key,balance,reason] of [['budget',900,'loss'],['lossLimit',900,'loss'],['profitTarget',1100,'target'],['target2x',2000,'target2x'],['timeLimitMin',1000,'time'],[null,2000,null]]){
+    const checked=game.checkSettings({budget:100,lossLimit:100,profitTarget:100,timeLimitMin:1,
+      riskControls:key?{...flags,[key]:true}:flags});
+    assert.ok(checked.ok);
+    assert.equal(sessionStop({...fixture().session,limits:checked.settings},balance,now+60000),reason);
+  }
+  assert.equal(game.checkSettings({budget:20,lossLimit:10,riskControls:{afterSettlement:true}}).ok,false);
+});

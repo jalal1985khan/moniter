@@ -24,6 +24,7 @@ if (location.protocol === 'file:' && location.pathname.endsWith('/login.html')) 
     sessionSubmit: d => ipcRenderer.invoke('session:submit', d),
     monitorInit: () => ipcRenderer.invoke('monitor:init'),
     monitorSave: d => ipcRenderer.invoke('monitor:save', d),
+    confirmedPage: offset => ipcRenderer.invoke('history:confirmed',offset),
     historyQuery: q => ipcRenderer.invoke('history:query', q),
     strategyReview: () => ipcRenderer.invoke('history:strategy-review'),
     historyCsv: () => ipcRenderer.invoke('history:csv'),

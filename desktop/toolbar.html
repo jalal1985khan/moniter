@@ -84,11 +84,11 @@ window.desktop.onStatus(next => {
   if (s.connected && s.balance != null) more += `<span class="sep">|</span><span class="bal">${money(s.balance)}</span>`;
   if (s.connected && s.timer != null && s.capture === 'live') more += `<span class="sep">|</span><span class="timer${s.timer <= 5 ? ' low' : ''}">⏳ ${s.timer}s</span>`;
   $('stMore').innerHTML = more;
-  const receipt = $('betReceipt'), bet = s.connected && s.tab === 'live' && running() && s.lastConfirmedBet;
+  const receipt = $('betReceipt'), bet = s.connected && s.tab === 'live' && running() && s.confirmed?.current?.length && s.confirmed;
   receipt.hidden = !bet;
-  const betText = bet ? `Last bet · P${bet.number} · ${money(bet.amount)}` : '';
+  const betText = bet ? `Confirmed · ${bet.current.length}` : '';
   if (receipt.textContent !== betText) receipt.textContent = betText;
-  receipt.title = bet ? `Last confirmed Auto-click bet · Round ${bet.round}` : '';
+  receipt.title = bet ? `Round ${bet.round} · ${bet.current.map(r=>r.side+' P'+r.number+' '+money(r.amount)).join(' · ')}` : '';
   const cap = $('capture');
   cap.disabled = !s.connected || s.capture === 'starting';
   cap.className = 'btn ' + (running() ? 'stop' : 'primary');

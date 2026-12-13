@@ -66,6 +66,19 @@
     form.elements.autoClickNumber.value = s.autoClickNumber || 'auto';
     form.elements.autoClickAmount.value = s.autoClickAmount > 0 ? s.autoClickAmount : '';
     form.elements.autoClickPauseAfterLoss.checked = s.autoClickPauseAfterLoss === true;
+    form.elements.autoClickRecoveryTarget.value = s.autoClickRecoveryTarget ?? 2;
+    let reset=false;
+    const recovery=()=>{
+      const off=!form.elements.autoClickPauseAfterLoss.checked;
+      if(off) reset=false;
+      $('resetRecovery').disabled=off;
+      $('resetRecovery').setAttribute('aria-pressed', String(reset));
+      $('resetRecovery').textContent=reset?'Undo reset':'Reset pause';
+      $('resetNote').textContent=reset?'Save to restart the pause with zero hits.':'';
+    };
+    form.elements.autoClickPauseAfterLoss.onchange=recovery;
+    $('resetRecovery').onclick=()=>{reset=!reset;recovery();};
+    recovery();
     form.elements.autoClickSmartStreak.checked = s.autoClickSmartStreak === true;
     form.elements.autoClickSmartStreakTrigger.value = String(s.autoClickSmartStreakTrigger || 3);
     form.elements.autoClickSmartStreakMult.value = s.autoClickSmartStreakMult != null ? s.autoClickSmartStreakMult : 10;
@@ -84,6 +97,8 @@
     body.autoClickNumber = form.elements.autoClickNumber.value;
     body.autoClickAmount = form.elements.autoClickAmount.value;
     body.autoClickPauseAfterLoss = form.elements.autoClickPauseAfterLoss.checked;
+    body.autoClickRecoveryTarget=Number(form.elements.autoClickRecoveryTarget.value);
+    body.resetRecovery=$('resetRecovery').getAttribute('aria-pressed')==='true';
     body.autoClickSmartStreak = form.elements.autoClickSmartStreak.checked;
     body.autoClickSmartStreakTrigger = Number(form.elements.autoClickSmartStreakTrigger.value || 3);
     body.autoClickSmartStreakMult = Number(form.elements.autoClickSmartStreakMult.value || 10);
