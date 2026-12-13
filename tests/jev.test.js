@@ -1,0 +1,70 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {evaluate,score}=require('../backend/intelligence/jev/joint-ev');
+const {estimate}=require('../backend/intelligence/jev/probability');
+const {backtest}=require('../backend/intelligence/jev/backtest');
+const {fixture}=require('../backend/intelligence/jev/demo');
+const {stress}=require('../backend/intelligence/jev/risk-analysis');
+const {createShadow}=require('../backend/intelligence/jev/shadow');
+const odds=fixture(1)[0].quote;
+const config={cap:10000,fee:2,stake:100,settings:{autoClickNumber:'11'}};
+const input={...config,round:'now',rounds:[],at:500,odds};
+test('all unique plans plus skip, capped and commission explicit',()=>{
+  const report=evaluate(input);
+  assert.equal(report.eligible,46);
+  assert.equal(new Set(report.candidates.map(c=>JSON.stringify(c.legs))).size,47);
+  assert.equal(report.selected.ev,Math.max(...report.candidates.map(c=>c.ev)));
+  for(const c of report.candidates)assert(c.reserve<=input.cap);
+  assert.equal(evaluate({...input,cap:99}).selected.legs.length,0);
+  assert.throws(()=>evaluate({...input,fee:null}),/commission/);
+  assert.throws(()=>evaluate({...input,odds:{back:odds.back}}),/Incomplete/);
+  assert.equal(evaluate({...input,odds:{back:{8:2,9:2,10:2,11:2},lay:{8:20,9:20,10:20,11:20}}}).selected.legs.length,0);
+});
+test('probability excludes ambiguous, future, current and gap observations',()=>{
+  const row=(round,t=1,gap=false)=>({round,n:11,t,gap});
+  const m=estimate([row('a'),row('b'),row('b'),row('now'),row('c',3),row('d',1,true)],'now',3);
+  assert.equal(m.sample,1);
+  assert(Math.abs(Object.values(m.p).reduce((a,b)=>a+b,0)-1)<1e-10);
+});
+test('joint commission applies once, stress includes partial fill',()=>{
+  const legs=[{side:'back',number:11,amount:100,price:2},{side:'lay',number:8,price:4,amount:100}];
+  const r=score(legs,{8:.1,9:.2,10:.3,11:.4},5);
+  assert.deepEqual(r.net,{8:-400,9:0,10:0,11:190});
+  assert.equal(r.ev,36);assert.equal(r.liability,300);assert.equal(r.reserve,400);
+  const two=[8,9].map(number=>({number,side:'lay',price:3,amount:100}));
+  assert.equal(stress(two,0).worstLoss,200);
+});
+test('walk forward baseline and holdout, no winner leakage',()=>{
+  const rows=fixture(50),a=backtest(rows,config);
+  assert.equal(a.rounds,10);assert.equal(a.baseline.plays,10);
+  rows[40].n=rows[40].n===11?8:11;
+  const b=backtest(rows,config);
+  assert.deepEqual(a.records[0].selected,b.records[0].selected);
+  rows[41].quote.t=rows[41].t;rows[42].gap=true;delete rows[43].quote.lay;
+  rows[44].round=rows[45].round;
+  const c=backtest(rows,config);
+  assert.equal(c.rounds,5);
+  rows[49].device_id='other';
+  assert.throws(()=>backtest(rows,config),/one ordered/);
+});
+test('shadow isolates accounts, ignores previews, deduplicates, settles only by market ID',async t=>{
+  const shadow=createShadow();t.after(()=>shadow.close());
+  const at=Date.now();
+  const state={session:{id:'s'},settings:{autoClick:true,autoClickAmount:1000,historyCommissionPct:2},rounds:[],
+    observation:{observed_at:at,snapshot:{round:'a',timer:10,results:[8,9,10,11,8],odds}}};
+  const req={round:'a',deviceId:'d',sessionId:'s',observedAt:at};
+  const decision=Object.freeze({shouldBet:false,reason:'no edge'});
+  const poll=()=>shadow.observe('acct',req,state,decision);
+  const read=()=>shadow.read('acct','d');
+  poll();assert.equal(read().rounds,0);req.execute=true;poll();poll();
+  for(let i=0;i<100&&!read().rounds;i++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(read().rounds,1);assert.equal(read().pending,1);
+  assert.equal(shadow.read('other','d').rounds,0);
+  state.rounds=[{n:11,t:at+1,quote:{round:'unrelated'}}];
+  req.observedAt=state.observation.observed_at=Date.now();poll();
+  assert.equal(read().pending,1);
+  state.rounds[0].quote.round='a';poll();
+  assert.equal(read().settled,1);
+  assert.equal(read().records[0].winner,11);
+});

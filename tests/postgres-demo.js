@@ -15,7 +15,7 @@ test('saved preferences, rounds, analytics, browser observation and session stop
   run('initdb', '-D', data, '-U', 'demo', '-A', 'trust', '--no-locale', '-E', 'UTF8');
   run('pg_ctl', '-D', data, '-l', root + '/log', '-o', "-c listen_addresses='' -k " + root, '-w', 'start');
   const pool = new Pool({ host: root, port: 5432, user: 'demo', database: 'postgres' });
-  const api = createApi(pool);
+  const api = createApi(pool,{jevShadow:true});
   try {
     await pool.query(fs.readFileSync(require.resolve('../backend/schema.sql'), 'utf8'));
     const token = 'b'.repeat(64);
@@ -125,7 +125,7 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     const isolated = await fetch(url,{headers:{Authorization:'Bearer '+other}});
     assert.deepEqual((await isolated.json()).events,[]);
     await request('session/end',{id:sessionId});
-    await request('settings',{...limits,budget:1000,lossLimit:1000,autoClick:true,autoClickNumber:'prediction',autoClickAmount:1000});
+    await request('settings',{...limits,budget:1000,lossLimit:1000,historyCommissionPct:2,autoClick:true,autoClickNumber:'prediction',autoClickAmount:1000});
     const multiId=randomUUID();
     const multi=await request('session/start-positions',{id:multiId,startBalance:1000,
       positions:{back:true,lay:'others'},positionProtocol:1});
@@ -148,6 +148,21 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     await assert.rejects(request('auto-click/execution',multiEvent),/conflicting/);
     await request('auto-click/execution',{...multiEvent,legs:Array(4).fill('verified')});
     assert.equal((await lifecycle()).execution.legs.length,4);
+    assert.equal('jev' in basketDecision,false);
+    const path='history/jev?deviceId='+deviceId;
+    let shadow;
+    for(let attempt=0;attempt<100;attempt++){
+      shadow=await request(path);
+      if(shadow.rounds)break;
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    assert.equal(shadow.paperOnly,true);
+    assert.equal(shadow.rounds,1,JSON.stringify(shadow));
+    assert.deepEqual(shadow.records[0].baseline.legs,basketDecision.basket.legs);
+    assert.equal((await request('history/jev?deviceId='+randomUUID())).rounds,0);
+    const jevUrl='http://127.0.0.1:'+api.address().port+'/v1/'+path;
+    assert.equal((await fetch(jevUrl)).status,401);
+    assert.equal((await (await fetch(jevUrl,{headers:{Authorization:'Bearer '+other}})).json()).rounds,0);
     await pool.query('INSERT INTO monitor_rounds(account_id,device_id,sequence,payload) VALUES ($1,$2,101,$3)',
       [accountId,deviceId,{n:basketDecision.basket.target,t:stamp+1,quote:{round:market.round}}]);
     const settled=await request('auto-click/decision',{...payload,receipt:{marketRound:market.round,observedAt:stamp}});
