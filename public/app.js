@@ -47,10 +47,10 @@
     if (!on) return;
     if (S.settings && S.settings.alarmSound) { beep(); beepTimer = setInterval(beep, 1200); }
     let flip = false;
-    titleTimer = setInterval(() => { document.title = (flip = !flip) ? '⚠ ' + text[0] : 'V-32 Live Monitor'; }, 900);
-    try { if (Notification.permission === 'granted') new Notification('V-32 Monitor: ' + text[0], {body: text[1]}); } catch {}
+    titleTimer = setInterval(() => { document.title = (flip = !flip) ? '⚠ ' + text[0] : 'Gecko.v2 Build'; }, 900);
+    try { if (Notification.permission === 'granted') new Notification('Gecko.v2 Build: ' + text[0], {body: text[1]}); } catch {}
   }
-  function stopNoise() { clearInterval(beepTimer); clearInterval(titleTimer); document.title = 'V-32 Live Monitor'; }
+  function stopNoise() { clearInterval(beepTimer); clearInterval(titleTimer); document.title = 'Gecko.v2 Build'; }
   $('bannerAck').onclick = () => post('/api/alarm/ack', {endSession: true});
   $('bannerKeep').onclick = () => post('/api/alarm/ack', {endSession: false});
 
@@ -233,7 +233,7 @@
     if (staleKey === c.staleAt) return;
     staleKey = c.staleAt;
     if (S.settings && S.settings.alarmSound !== false) { beep(); setTimeout(beep, 400); setTimeout(beep, 800); }
-    try { if (Notification.permission === 'granted') new Notification('V-32 Monitor: no new rounds', {body: c.note || ''}); } catch {}
+    try { if (Notification.permission === 'granted') new Notification('Gecko.v2 Build: no new rounds', {body: c.note || ''}); } catch {}
   }
 
   // ---------------------------------------------------------------- win % overlay on the live view
@@ -372,7 +372,7 @@
       clearOvReveal(revealSlot);
       const seq = ovRevealSeq;
       ovRevealData = { n: latest.n, round: latest.round || '', flipped: false };
-      revealSlot.innerHTML = `<div class="ov-reveal"><div class="ov-card"><div class="ov-card-face ov-card-back">V32</div><div class="ov-card-face ov-card-front" style="background:${PLAYER_COLOR[ovRevealData.n] || '#2b6cb0'}">P${ovRevealData.n}</div></div><div class="ov-reveal-info"><b>Card revealed: Player ${ovRevealData.n}</b>${ovRevealData.round ? `<div class="muted">Round ${esc(ovRevealData.round)}</div>` : ''}</div></div>`;
+      revealSlot.innerHTML = `<div class="ov-reveal"><div class="ov-card"><div class="ov-card-face ov-card-back">Gecko.v2</div><div class="ov-card-face ov-card-front" style="background:${PLAYER_COLOR[ovRevealData.n] || '#2b6cb0'}">P${ovRevealData.n}</div></div><div class="ov-reveal-info"><b>Card revealed: Player ${ovRevealData.n}</b>${ovRevealData.round ? `<div class="muted">Round ${esc(ovRevealData.round)}</div>` : ''}</div></div>`;
       const card = revealSlot.querySelector('.ov-card');
       if (card) void card.offsetWidth;
       ovRevealTimer = setTimeout(() => {

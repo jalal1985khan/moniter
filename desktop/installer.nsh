@@ -1,3 +1,3 @@
 !macro customInit
-  nsExec::ExecToStack 'taskkill /F /IM "V-32 Monitor.exe" /T'
+  nsExec::ExecToStack 'taskkill /F /IM "Gecko.v2 Build.exe" /T'
 !macroend

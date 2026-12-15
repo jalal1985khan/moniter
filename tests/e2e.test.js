@@ -89,7 +89,7 @@ test('end to end with a real browser', async t => {
 
   try {
     await t.test('dashboard page and settings', async () => {
-      assert.match(await (await fetch(base + '/')).text(), /V-32 Live Monitor/);
+      assert.match(await (await fetch(base + '/')).text(), /Gecko.v2 Build/);
       assert.strictEqual((await post('/api/settings', {budget: 1000, lossLimit: 200, profitTarget: 0, timeLimitMin: 0, newestSide: 'auto'})).ok, true);
     });
 

@@ -1,15 +1,15 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
-<title>Sign in to V-32 Monitor</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Sign in to Gecko.v2 Build</title>
 <style>
 :root{color-scheme:dark}body{font:15px system-ui;background:#111821;color:#ebf1f8;padding:22px 28px}
 h1{font-size:24px;margin:0 0 16px}label{display:block;margin:12px 0}
 input,button{font:inherit;padding:8px;border-radius:6px}input{display:block;width:100%;box-sizing:border-box;margin-top:4px}
 button{background:#2761ca;color:white;border:0;padding-inline:16px}#status{color:#ffaeaa}
 </style>
-<h1>V-32 Monitor</h1>
+<h1 style="display:flex;align-items:center;gap:14px"><img src="gecko.png" width="58" height="58" style="border-radius:14px" alt="">Gecko.v2 Build</h1>
 <form id="form">
 <label>Username<input name="username" required autofocus autocomplete="username"></label>
 <label>Password<input name="password" required type="password" autocomplete="current-password"></label>

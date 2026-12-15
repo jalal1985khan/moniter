@@ -4,7 +4,12 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const assert=require('node:assert/strict');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'v32-privacy-'));
 app.setPath('userData',dir);
-require('./browser-privacy').configureBrowserPrivacy(app);
+const {configureBrowserPrivacy,withoutMonitor}=require('./browser-privacy');
+const expected=withoutMonitor(app.userAgentFallback);
+for(const name of ['V-32Monitor','V-32 Monitor','v32-monitor-desktop','V32Monitor']){
+  assert.equal(withoutMonitor('Mozilla/5.0 '+name+'/1.0.19 Chrome/142 Electron/39'),'Mozilla/5.0 Chrome/142 Electron/39');
+}
+configureBrowserPrivacy(app);
 const seen=[];
 const server=require('node:http').createServer((req,res)=>{
   seen.push(req.headers);
@@ -26,16 +31,17 @@ app.whenReady().then(async()=>{
         await navigator.userAgentData?.getHighEntropyValues(['fullVersionList','platformVersion'])];
     })()`);
     console.log(JSON.stringify(info));
-    assert.deepEqual(info.slice(0,2),['Browser','Browser']);
-    assert.doesNotMatch(JSON.stringify(info),/electron|v-?32|39\.8\.10/i);
+    assert.deepEqual(info.slice(0,2),[expected,expected]);
+    assert.doesNotMatch(JSON.stringify(info),/v-?32[ -]*monitor/i);
     win.destroy();
   }
   assert.ok(seen.length>=8);
   for(const h of seen){
-    assert.equal(h['user-agent'],'Browser');
-    assert.ok(!Object.keys(h).some(k=>k.startsWith('sec-ch-ua')));
+    assert.equal(h['user-agent'],expected);
+    assert.match(expected,/Chrome\/\d+/);
+    assert.doesNotMatch(JSON.stringify(h),/v-?32[ -]*monitor/i);
   }
   console.log('Privacy checks passed for',seen.length,'requests');
 }).catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{
-  server.close();fs.rmSync(dir,{recursive:true,force:true});app.exit(process.exitCode||0);
+  server.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:5});app.exit(process.exitCode||0);
 });

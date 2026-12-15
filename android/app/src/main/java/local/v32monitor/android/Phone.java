@@ -37,7 +37,7 @@ final class Phone extends LinearLayout {
         WebView w=new WebView(activity);
         w.setBackgroundColor(0xff10161e);
         WebSettings s=w.getSettings();
-        s.setUserAgentString(AccountApi.USER_AGENT);
+        // Keep the native WebView browser metadata without appending our app name.
         s.setAllowFileAccess(false);s.setAllowContentAccess(false);
         s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -181,7 +181,7 @@ final class Phone extends LinearLayout {
                         csv=id;
                         activity.startActivityForResult(new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
                             .addCategory(android.content.Intent.CATEGORY_OPENABLE).setType("text/csv")
-                            .putExtra(android.content.Intent.EXTRA_TITLE,"v32-rounds.csv"),32);return;
+                            .putExtra(android.content.Intent.EXTRA_TITLE,"Gecko.v2-rounds.csv"),32);return;
                     case "@logout": logout.run();return;
                     case "@open":
                         if(!allowed(Uri.parse(data))){reply(id,null,"Use an HTTPS game address.");return;}

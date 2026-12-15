@@ -1,4 +1,4 @@
-// V-32 Live Monitor. Opens the game in a Chrome window it controls, reads each finished round
+// Gecko.v2 Build. Opens the game in a Chrome window it controls, reads each finished round
 // from the "Last Result" row, streams a live view of the game, and tracks your playing session
 // against the budget, stop-loss, profit target and time limit you set. It never bets or types; its only click is the game's Reconnect button after an inactivity disconnect (optional),
 // or bets in the game.
@@ -32,6 +32,7 @@ const KEEP_RUNNING_ARGS = [
   '--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling',
 ];
 const STATIC = {
+  '/gecko.png': ['gecko.png','image/png'],
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/charts.js': ['charts.js', 'text/javascript; charset=utf-8'],
@@ -1653,7 +1654,7 @@ function createMonitor({
         return json(200, { total: matched.length, offset, limit, items: page });
       }
       if (pathname === '/api/rounds.csv') {
-        return res.writeHead(200, { 'Content-Type': 'text/csv', 'Content-Disposition': 'attachment; filename="v32-rounds.csv"' }).end(csv());
+        return res.writeHead(200, { 'Content-Type': 'text/csv', 'Content-Disposition': 'attachment; filename="Gecko.v2-rounds.csv"' }).end(csv());
       }
       if (pathname === '/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
@@ -1873,7 +1874,7 @@ if (require.main === module) {
   const monitor = createMonitor({ port, headless: process.env.MONITOR_HEADLESS === '1', dataOnly: process.env.MONITOR_DATA_ONLY === '1' });
   monitor.listen().then(p => {
     const link = `http://localhost:${p}`;
-    console.log(`V-32 Live Monitor is running at ${link}  (press Ctrl+C to quit)`);
+    console.log(`Gecko.v2 Build is running at ${link}  (press Ctrl+C to quit)`);
     if (process.env.MONITOR_NO_OPEN !== '1' && process.env.MONITOR_DATA_ONLY !== '1') {
       const [cmd, args] = process.platform === 'darwin' ? ['open', [link]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', link]] : ['xdg-open', [link]];
       try { spawn(cmd, args, { stdio: 'ignore', detached: true }).unref(); } catch { }

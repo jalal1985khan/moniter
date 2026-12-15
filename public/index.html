@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>V-32 Live Monitor</title>
+<link rel="icon" href="/gecko.png">
+<title>Gecko.v2 Build</title>
 <style>
 :root{--series-1:#2a78d6;--series-2:#eb6834;--series-3:#1baf7a;--series-4:#eda100;--win:#2a78d6;--loss:#e34948;--grid:#e1e0d9;--base:#c3c2b7;--bg:#f4f6f9;--card:#fff;--fg:#1a1e24;--muted:#5d6977;--line:#e0e5eb;--accent:#2f6fde;--good:#1d8a4a;--bad:#c53030;--warn:#b7791f;--chip:#edf1f6;--shadow:0 1px 2px rgba(0,0,0,.05)}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--series-1:#3987e5;--series-2:#d95926;--series-3:#199e70;--series-4:#c98500;--win:#3987e5;--loss:#e66767;--grid:#2c2c2a;--base:#383835;--bg:#0f1216;--card:#181d23;--fg:#e7ebf0;--muted:#96a2b0;--line:#2a313a;--accent:#6b9cff;--good:#4cc27e;--bad:#ff6b6b;--warn:#f6c453;--chip:#222932;--shadow:none}}
@@ -175,7 +176,7 @@ label.f small{color:var(--muted)}
   .ov-card{width:42px;height:58px;flex-shrink:0;position:relative;transform-style:preserve-3d;transform:rotateY(0deg);transition:transform .65s cubic-bezier(.22,1,.36,1)}
   .ov-card.flipped{transform:rotateY(180deg)}
   .ov-card-face{position:absolute;inset:0;border-radius:6px;-webkit-backface-visibility:hidden;backface-visibility:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:800;border:1px solid rgba(255,255,255,.22);box-shadow:0 4px 12px rgba(0,0,0,.4)}
-  .ov-card-back{transform:rotateY(0deg);background:linear-gradient(135deg,#1d2b3a,#0f1722);color:#8fa3b8;font-size:11px;letter-spacing:.5px}
+  .ov-card-back{font-stretch:condensed;transform:rotateY(0deg);background:linear-gradient(135deg,#1d2b3a,#0f1722);color:#8fa3b8;font-size:9px;letter-spacing:0}
   .ov-card-front{transform:rotateY(180deg);color:#fff;font-size:16px}
   .ov-reveal-info{font-size:12px;line-height:1.3}
   .card-acc-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;user-select:none}
@@ -186,7 +187,7 @@ label.f small{color:var(--muted)}
 </head>
 <body>
 <header>
-  <h1>V-32 Live Monitor</h1>
+  <h1><img src="/gecko.png" width="34" height="34" alt="" style="border-radius:8px;vertical-align:middle;margin-right:8px">Gecko.v2 Build</h1>
   <span class="pill" id="statusPill">Stopped</span>
   <span class="balchip" id="hdrBal" title="Your balance in the game, read live from the game window" hidden><span class="muted">Balance</span> <b id="hdrBalV">–</b> <span id="hdrBalD"></span></span>
   <button id="openSettings" aria-label="Settings">⚙ Settings</button>

@@ -1,6 +1,6 @@
-# V-32 Monitor for Android 1.0.7
+# Gecko.v2 Build for Android 1.0.8
 
-Sign in with your V-32 desktop username and password. The native app uses the same HTTPS API at https://api.pokemonplay.space. It does not require SSH, a server address or a private key. The previous tunnel preferences are removed on startup.
+Sign in with your Gecko.v2 desktop username and password. The native app uses the same HTTPS API at https://api.pokemonplay.space. It does not require SSH, a server address or a private key. The previous tunnel preferences are removed on startup.
 
 The APK packages the desktop Overview, Practice, Predictions, Charts, Odds, History, Controls, Settings and Start session screens. Live view uses a separate Android WebView. The monitor login stays outside the game. The game can require a separate sign-in.
 
@@ -18,11 +18,11 @@ Use JDK 17 and Android SDK 35. From this directory run
 ./gradlew assembleDebug
 node tests/screens.cjs
 node tests/execution.cjs
-adb install -r dist/v32-monitor-android-debug.apk
+adb install -r dist/Gecko.v2-Build-1.0.8-debug.apk
 ```
 
 Android 8 or newer is required. This is a debug build. To test, sign in with a demo account, compare the balance and recent results to the desktop, then sign out.
 
 ## Browser privacy
 
-Version 1.0.7 uses the versionless User-Agent `Browser` in both WebViews, account requests and CSV export. This does not conceal IP addresses, sign-in identities, device identifiers required by the monitor API, or all browser features. Older WebView providers may add their own headers. Verify compatibility on the intended device before use.
+Both WebViews use the native Android browser User-Agent without app branding. Account requests and CSV export keep the versionless User-Agent `Browser`. This does not conceal IP addresses, sign-in identities, device identifiers required by the monitor API, or all browser features. Older WebView providers may add their own headers. Verify compatibility on the intended device before use.

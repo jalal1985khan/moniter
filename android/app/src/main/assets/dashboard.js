@@ -277,7 +277,7 @@ window.connect=w=>{
   const finish=()=>{if(current===page)navigate('sidebar');refresh(true);};
   return {
     onState(fn){listeners.push(fn);if(state.settings)emit();},
-    getVersion:async()=>'1.0.7 · Android', side,
+    getVersion:async()=>'1.0.8 · Android', side,
     expandOverview(){},historyQuery,historyCsv:()=>api('@csv').catch(e=>alert(e.message)),
     confirmedPage:async offset=>{
       if(!receiptsReady)return null;
@@ -313,6 +313,7 @@ window.connect=w=>{
         const select=w.document.createElement('select');select.id='positionMode';
         const choices={'':'Single position',independent:'Independent Lay',medium:'Medium · up to 1 Lay',aggressive:'Aggressive · up to 2 Lays',attack:'Attack · up to 3 Lays'};
         if(original.autoClickNumber==='auto'&&!original.autoClickSmartStreak)choices.history='History combinations';
+        if(choices.history&&p.jevLiveSupported)choices.jev='JEV · Place real bets';
         for(const [key,text] of Object.entries(choices))select.add(new w.Option(text,key));
         label.append(select);w.document.getElementById('realAutoNote').before(label);
       }
@@ -322,13 +323,18 @@ window.connect=w=>{
       if(!(balance>0))throw Error('Enter the starting balance in Controls.');
       const positions=w.document.getElementById('positionMode')?.value;
       if(positions&&positions!=='history'&&!Number.isFinite(original.historyCommissionPct))throw Error('Set the exchange fee in Settings first.');
+      if(positions==='jev'){
+        const stake=original.autoClickAmountMode==='fixed'?original.autoClickFixedAmount:100;
+        if(!confirm('Place real bets with experimental JEV? Up to four Back/Lay bets at ₹'+stake+' each per round. Cap ₹'+original.autoClickAmount+' includes Lay liability. Estimates can be wrong and you can lose money.'))throw Error('Start cancelled.');
+      }
       if(!confirm('Start shared session at ₹'+balance+' and save these limits? Phone Auto-click must be armed separately.'+(original.autoClick?' An armed desktop may submit real bets. Lay liability can exceed the stake.':'')))throw Error('Start cancelled.');
       const p=await fresh(original);
+      if(positions==='jev'&&!p.jevLiveSupported)throw Error('JEV live play is unavailable.');
       if(positions&&!p.pairedLaySupported)throw Error('Update the server for Lay modes.');
       if((await api('session')).session)throw Error('A session is already active.');
       await api('settings/session-limits',limits(d));
       const id=crypto.randomUUID();
-      await api(positions?'session/start-positions':'session/start',{id,startBalance:balance,...(positions?{positionProtocol:1,positions}:{})});
+      await api(positions?'session/start-positions':'session/start',{id,startBalance:balance,...(positions==='jev'?{confirmJev:true}:{}),...(positions?{positionProtocol:1,positions}:{})});
       owned=id;sessionCanArm=original.autoClick;finish();
     })
   };

@@ -1,4 +1,4 @@
-# V-32 Live Monitor
+# Gecko.v2 Build
 
 Watches a V-32 Cards table for you: it opens the game in its own Chrome window, reads each
 finished round from the **Last Result** row, shows a live view of the game, and tracks your

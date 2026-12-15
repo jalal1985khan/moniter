@@ -1,9 +1,9 @@
 {
-  "name": "v32-monitor-desktop",
-  "productName": "V-32 Monitor",
-  "version": "1.0.0",
+  "name": "gecko-v2-desktop",
+  "productName": "Gecko.v2 Build",
+  "version": "1.0.21",
   "private": true,
-  "description": "Desktop window for the V-32 Live Monitor dashboard that runs on your server.",
+  "description": "Desktop window for the Gecko.v2 Build dashboard that runs on your server.",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -17,8 +17,10 @@
   },
   "build": {
     "appId": "local.v32monitor.desktop",
-    "productName": "V-32 Monitor",
+    "productName": "Gecko.v2 Build",
+    "icon": "gecko.png",
     "files": [
+      "gecko.png",
       "main.js",
       "browser-privacy.js",
       "activity.js",
@@ -52,7 +54,7 @@
         "filter": [
           "server.js",
           "lib/*.js",
-          "public/*"
+          "public/*.js", "public/*.html", "public/gecko.png"
         ]
       }
     ],

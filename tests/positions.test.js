@@ -259,3 +259,36 @@ test('paired Auto works with Smart Streak and respects clock, holds, limits and 
     assert.equal(decidePlay(y).shouldBet,false,String(change));
   }
 });
+
+test('live JEV requires explicit consent and honors shared execution gates',()=>{
+  function ready(){
+    const x=input();
+    x.jevLiveEnabled=true;
+    x.session.limits={positions:'jev',confirmJev:true};
+    x.request.sessionArmed=true;
+    Object.assign(x.settings,{autoClickNumber:'auto',historyCommissionPct:2});
+    x.observation.snapshot.odds={...odds,back:{...odds.back,11:3}};
+    return x;
+  }
+  const x=ready();
+  const d=decidePlay(x);
+  assert.equal(d.mode,'positions',d.reason);
+  assert.equal(d.expiresAt,x.now+2999);
+  assert.equal(d.basket.fee,2);
+  assert.ok(d.basket.legs.every(l=>l.amount===100));
+  assert.ok(d.basket.reserve<=x.settings.autoClickAmount);
+  Object.assign(x.settings,{autoClickAmountMode:'fixed',autoClickFixedAmount:200});
+  assert.ok(decidePlay(x).basket.legs.every(l=>l.amount===200));
+  for(const change of [
+    x=>delete x.jevLiveEnabled,x=>delete x.session.limits.confirmJev,x=>delete x.request.sessionArmed,
+    x=>delete x.request.positionProtocol,x=>delete x.request.execute,x=>delete x.settings.historyCommissionPct,
+    x=>x.settings.autoClickSmartStreak=true,x=>x.settings.autoClick=false,x=>x.request.receiptHold=true,
+    x=>x.now+=3000,x=>x.limits.lossLimit=90,x=>x.observation.snapshot.timer=5,
+    x=>x.observation.snapshot.marketClosed=true,x=>delete x.observation.snapshot.odds.lay,
+    x=>x.observation.snapshot.odds={back:{8:1.1,9:1.1,10:1.1,11:1.1},lay:{8:99,9:99,10:99,11:99}}
+  ]){
+    const y=ready();change(y);
+    const result=decidePlay(y);
+    assert.ok(result.shouldBet===false && result.reason && !result.basket,String(change));
+  }
+});

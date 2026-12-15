@@ -10,8 +10,8 @@ android {
         applicationId "local.v32monitor.android"
         minSdk 26
         targetSdk 35
-        versionCode 8
-        versionName "1.0.7"
+        versionCode 9
+        versionName "1.0.8"
     }
 
     buildTypes {
@@ -31,7 +31,7 @@ android {
 tasks.register('copyDebugApk', Copy) {
     from layout.buildDirectory.file('outputs/apk/debug/app-debug.apk')
     into "${rootDir}/dist"
-    rename 'app-debug.apk', 'v32-monitor-android-debug.apk'
+    rename 'app-debug.apk', 'Gecko.v2-Build-1.0.8-debug.apk'
 }
 afterEvaluate {
     tasks.named('assembleDebug') { finalizedBy('copyDebugApk') }

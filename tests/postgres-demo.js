@@ -190,6 +190,36 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     await request('auto-click/review',{...review,id:randomUUID(),backendHold:(await decision()).backendHold});
     await request('settings/session-limits',{...limits,budget:1000,lossLimit:1000});
     assert.equal((await request('settings')).pairedLaySupported,true);
+    const jev={positions:'jev',positionProtocol:1,id:randomUUID(),startBalance:1000,confirmJev:true};
+    const oldLive=process.env.V32_JEV_LIVE;
+    try {
+      delete process.env.V32_JEV_LIVE;
+      await assert.rejects(request('session/start-positions',jev),/explicit confirmation/);
+      process.env.V32_JEV_LIVE='1';
+      assert.equal((await request('settings')).jevLiveSupported,true);
+      await assert.rejects(request('session/start',jev),/explicit confirmation/);
+      await assert.rejects(request('session/start-positions',{...jev,confirmJev:false}),/explicit confirmation/);
+      assert.equal((await request('session/start-positions',jev)).session.limits.confirmJev,true);
+      await request('settings',{...limits,budget:1000,lossLimit:1000,autoClick:true,autoClickAmount:1000,autoClickNumber:'auto',historyCommissionPct:2});
+      const jevDevice=randomUUID();
+      await request('browser/capture',{action:'start',deviceId:jevDevice,captureId,url:'https://example.invalid/jev'});
+      const observed=Date.now();
+      const quote={...market,round:'JEVDEMO1',odds:{...market.odds,back:{...market.odds.back,11:3}}};
+      await request('browser/observation',{deviceId:jevDevice,captureId,observedAt:observed,snapshot:quote,attributeRounds:true});
+      const poll=()=>request('auto-click/decision',{...payload,deviceId:jevDevice,sessionId:jev.id,positionProtocol:1,sessionArmed:true,observedAt:observed,round:quote.round});
+      delete process.env.V32_JEV_LIVE;
+      assert.match((await poll()).reason,/enabled server/);
+      process.env.V32_JEV_LIVE='1';
+      const approved=await poll();
+      assert.ok(approved.claimed && approved.basket.legs.length,approved.reason);
+      assert.equal((await poll()).shouldBet,false);
+      // Remove this synthetic, unsubmitted claim before the unrelated mode fixtures.
+      await pool.query("DELETE FROM monitor_play_claims WHERE account_id=$1 AND round_id='JEVDEMO1'",[accountId]);
+      await request('session/end',{id:jev.id});
+    } finally {
+      if(oldLive===undefined)delete process.env.V32_JEV_LIVE;
+      else process.env.V32_JEV_LIVE=oldLive;
+    }
     for(const positions of ['medium','aggressive','attack']) {
       const id=randomUUID();
       const opened=await request('session/start-positions',{positions,id,startBalance:1000,positionProtocol:1});
@@ -210,7 +240,7 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     const live={...market,round:'INDEPENDENT1'};
     await request('browser/observation',{deviceId,captureId,observedAt:at,snapshot:live,attributeRounds:true});
     const preview=await request('auto-click/decision',{...payload,execute:false,round:live.round,observedAt:at,sessionId:independent.id});
-    assert.ok(preview.basket.legs[0].amount>150);
+    assert.ok(preview.basket,preview.reason);assert.ok(preview.basket.legs[0].amount>150);
     await request('settings',{...fixed,autoClickFixedAmount:150,autoClickNumber:'10',historyCommissionPct:2});
     const order=await request('auto-click/decision',{...payload,round:live.round,observedAt:at,sessionId:independent.id});
     assert.ok(order.claimed,order.reason);

@@ -1,8 +1,8 @@
 {
-  "name": "v32-live-monitor",
+  "name": "gecko-v2-build",
   "version": "1.0.0",
   "private": true,
-  "description": "Live V-32 Cards monitor: captures results, shows the game, and tracks your session against your budget and stop-loss. Never bets.",
+  "description": "Gecko.v2 Build desktop and browser session monitor.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

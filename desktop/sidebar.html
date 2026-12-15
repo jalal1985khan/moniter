@@ -106,7 +106,7 @@ button.wide{display:block;width:100%;margin-top:8px}
 <script>
 const $ = id => document.getElementById(id);
 window.desktop.getVersion?.().then(version => {
-  $('appVersion').textContent = 'V-32 Monitor · v' + version;
+  $('appVersion').textContent = 'Gecko.v2 Build · v' + version;
   $('appVersion').hidden = false;
 });
 const money = n => n == null || !Number.isFinite(Number(n)) ? '–' : (Number(n) < 0 ? '−' : '') + '₹' + Math.abs(Number(n)).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});

@@ -1,4 +1,4 @@
-// V-32 Monitor desktop app. Capture and game input run on this computer.
+// Gecko.v2 Build desktop app. Capture and game input run on this computer.
 const { app, BaseWindow, BrowserWindow, WebContentsView, Menu, Tray, nativeImage, Notification, ipcMain, shell, dialog, clipboard } = require('electron');
 require('./browser-privacy').configureBrowserPrivacy(app);
 const http = require('http');
@@ -31,7 +31,11 @@ let config = null, win = null, settingsWin = null, tunnel = null, tunnelLog = ''
 // the bundled game.js and models.js.
 let toolbar = null, sidebar = null, notice = null, calc = null, calcReady = false, tray = null, tab = 'dashboard', connected = false;
 let sessionWin = null, monitorWin = null, lastState = null, askedSetup = false;
-if (process.env.V32_USER_DATA) app.setPath('userData', process.env.V32_USER_DATA);
+// Retain the existing profile and Chromium session paths across the display rename.
+const profile = process.env.V32_USER_DATA || path.join(app.getPath('appData'), 'V-32 Monitor');
+fs.mkdirSync(profile, {recursive:true});
+app.setPath('userData', profile);
+app.setPath('sessionData', profile);
 let backendProfileError = null;
 const backendProfile = (() => {
   const filename = path.join(app.getPath('userData'), 'backend-client.json');
@@ -587,7 +591,7 @@ function setStatus(next) {
 }
 
 function notify(title, body) {
-  if (Notification.isSupported()) new Notification({ title: `V-32 Monitor: ${title}`, body }).show();
+  if (Notification.isSupported()) new Notification({ title: `Gecko.v2 Build: ${title}`, body }).show();
 }
 
 const money = n => n == null ? '' : '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
@@ -619,7 +623,7 @@ async function act(name) {
       default: if (TABS.includes(name)) showTab(name);
     }
   } catch (e) {
-    if (win) dialog.showMessageBox(win, { type: 'warning', message: 'V-32 Monitor', detail: e.message || String(e) });
+    if (win) dialog.showMessageBox(win, { type: 'warning', message: 'Gecko.v2 Build', detail: e.message || String(e) });
   }
 }
 
@@ -734,7 +738,7 @@ async function sideAct(name, data = {}) {
       case 'editLimits': act('settings'); return { ok: true };
     }
   } catch (e) {
-    if (win) dialog.showMessageBox(win, { type: 'warning', message: 'V-32 Monitor', detail: e.message || String(e) });
+    if (win) dialog.showMessageBox(win, { type: 'warning', message: 'Gecko.v2 Build', detail: e.message || String(e) });
     return { ok: false };
   }
   return { ok: false };
@@ -956,7 +960,7 @@ ipcMain.handle('session:submit', async (_e, d) => {
     if (backendSessions) {
       const limits = await backendSessionLimits(d);
       if(!pendingRemoteStart) {
-        const {settings,pairedLaySupported}=await backendRequest('/v1/settings');
+        const {settings,pairedLaySupported,jevLiveSupported}=await backendRequest('/v1/settings');
         let positions;
         if(settings.autoClick) {
           const history=settings.autoClickNumber==='auto' && !settings.autoClickSmartStreak;
@@ -966,7 +970,7 @@ ipcMain.handle('session:submit', async (_e, d) => {
               (history?' History combinations can place up to four positions.':'')+
               (settings.autoClickAmountMode==='fixed'?' Fixed stake ₹'+settings.autoClickFixedAmount+' per bet.':'')+
               ' Round cap ₹'+settings.autoClickAmount+' includes Lay liability. A Lay can lose more than its stake. Estimates are unverified.',
-            buttons:['Cancel','Single position','Independent Lay','Back + Lay',...(history?['Back and Lay combinations']:[])],defaultId:0,cancelId:0,
+            buttons:['Cancel','Single position','Independent Lay','Back + Lay',...(history?['Back and Lay combinations']:[]),...(history&&jevLiveSupported?['JEV…']:[])],defaultId:0,cancelId:0,
           });
           if(response===0) return {ok:false,error:'Session start cancelled.'};
           if(response===3 && !pairedLaySupported)
@@ -983,9 +987,20 @@ ipcMain.handle('session:submit', async (_e, d) => {
             positions=[null,'medium','aggressive','attack'][choice.response];
             if(!positions) return {ok:false,error:'Session start cancelled.'};
           }
+          if(history && jevLiveSupported && response===5){
+            if(!Number.isFinite(settings.historyCommissionPct)) return {ok:false,error:'Select the exchange fee in Monitor settings first.'};
+            const stake=settings.autoClickAmountMode==='fixed'?settings.autoClickFixedAmount:100;
+            const choice=await dialog.showMessageBox(sessionWin||win,{
+              type:'warning',message:'Place real bets with experimental JEV?',
+              detail:'Up to four Back/Lay bets per round at ₹'+stake+' each. Round cap ₹'+settings.autoClickAmount+' includes Lay liability. JEV can lose money even when estimated returns are positive.',
+              buttons:['Cancel','Place real bets'],defaultId:0,cancelId:0,
+            });
+            if(choice.response!==1) return {ok:false,error:'Session start cancelled.'};
+            positions='jev';
+          }
           if(history && response===4) positions='history';
         }
-        pendingRemoteStart={id:randomUUID(),startBalance:startBal,
+        pendingRemoteStart={id:randomUUID(),startBalance:startBal,...(positions==='jev'?{confirmJev:true}:{}),
           ...(positions?{positionProtocol:1,positions}:{})};
       }
       const { session } = await backendRequest(pendingRemoteStart.positions?
@@ -1124,13 +1139,13 @@ ipcMain.handle('history:csv', async () => {
       text = await res.text();
     }
     const d = new Date(), stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const r = await dialog.showSaveDialog(win, { title: 'Save captured rounds', defaultPath: path.join(app.getPath('downloads'), `v32-rounds-${stamp}.csv`), filters: [{ name: 'CSV', extensions: ['csv'] }] });
+    const r = await dialog.showSaveDialog(win, { title: 'Save captured rounds', defaultPath: path.join(app.getPath('downloads'), `Gecko.v2-rounds-${stamp}.csv`), filters: [{ name: 'CSV', extensions: ['csv'] }] });
     if (r.canceled || !r.filePath) return { ok: false };
     fs.writeFileSync(r.filePath, text);
     shell.showItemInFolder(r.filePath);
     return { ok: true };
   } catch (e) {
-    if (win) dialog.showMessageBox(win, { type: 'warning', message: 'V-32 Monitor', detail: `Could not download the CSV: ${e.message || e}` });
+    if (win) dialog.showMessageBox(win, { type: 'warning', message: 'Gecko.v2 Build', detail: `Could not download the CSV: ${e.message || e}` });
     return { ok: false };
   }
 });
@@ -1252,7 +1267,7 @@ function createMainWindow() {
   overviewExpanded = false;
   win = new BaseWindow({
     width: 1480, height: 920, minWidth: 1120, minHeight: 640,
-    title: 'V-32 Monitor', backgroundColor: '#0e1319',
+    title: 'Gecko.v2 Build', backgroundColor: '#0e1319',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: { x: 16, y: 18 },
   });
@@ -1312,7 +1327,7 @@ function updateTray() {
   const title = !s.connected ? ' Not connected'
     : ` ${s.capture === 'live' ? '●' : s.capture === 'stale' ? '▲' : '○'} ${s.balance != null ? money(s.balance) : CAPTURE_LABEL[s.capture] || ''}${s.timer != null && s.capture === 'live' ? ` · ${s.timer}s` : ''}`;
   if (process.platform === 'darwin') tray.setTitle(title, { fontType: 'monospacedDigit' });
-  tray.setToolTip(`V-32 Monitor:${title}`);
+  tray.setToolTip(`Gecko.v2 Build:${title}`);
   const key = [s.connected, s.capture].join();
   if (key === trayKey) return;
   trayKey = key;
@@ -1320,19 +1335,19 @@ function updateTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: s.connected ? `Capture: ${CAPTURE_LABEL[s.capture] || s.capture}` : 'Not connected to the server', enabled: false },
     { type: 'separator' },
-    { label: 'Show V-32 Monitor', click: showWindow },
+    { label: 'Show Gecko.v2 Build', click: showWindow },
     { label: 'Live view', enabled: s.connected, click: () => { showWindow(); showTab('live'); } },
     { type: 'separator' },
     { label: running ? 'Stop capture' : 'Start capture', enabled: s.connected, click: () => act(running ? 'stop' : 'start') },
     { label: 'Show game window', enabled: s.connected && running, click: () => act('show') },
     { type: 'separator' },
     { label: 'Reconnect to server', click: () => { showWindow(); connect(); } },
-    { label: 'Quit V-32 Monitor', role: 'quit' },
+    { label: 'Quit Gecko.v2 Build', role: 'quit' },
   ]));
 }
 
 function createTray() {
-  tray = new Tray(nativeImage.createEmpty());
+  tray = new Tray(nativeImage.createFromPath(path.join(__dirname,'gecko.png')).resize({width:18,height:18}));
   updateTray();
 }
 
@@ -1415,16 +1430,13 @@ if (!app.requestSingleInstanceLock()) {
     else if (app.isReady()) showWindow();
   });
   app.whenReady().then(() => {
-    app.userAgentFallback = app.userAgentFallback
-      .replace(/\s+(?:V-32\s*Monitor|v32-monitor-desktop)\/[^\s]+/gi, '')
-      .replace(/\s+Electron\/[^\s]+/gi, '');
     return loginRequired ? openLogin() : launchDesktop();
   });
 }
 
 function openLogin() {
   loginWin = new BrowserWindow({
-    title: 'Sign in to V-32 Monitor', width: 430, height: 350, resizable: false,
+    title: 'Sign in to Gecko.v2 Build', width: 430, height: 390, resizable: false,
     backgroundColor: '#111821', webPreferences: WEB_PREFS,
   });
   guard(loginWin);
@@ -1475,4 +1487,4 @@ app.on('before-quit', () => {
   stopEvents();
   stopTunnel();
 });
-process.on('uncaughtException', e => { dialog.showErrorBox('V-32 Monitor', String(e && e.stack || e)); });
+process.on('uncaughtException', e => { dialog.showErrorBox('Gecko.v2 Build', String(e && e.stack || e)); });

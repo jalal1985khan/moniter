@@ -1,10 +1,10 @@
-# V-32 Monitor for Mac
+# Gecko.v2 Build for Mac
 
 Enter the game address and click **Start capture**. The game opens in the desktop app's **Live** tab. Log in and interact with it there. Captured rounds, settings, sessions, and login cookies are stored on this Mac. The monitor’s game automation runs in the embedded browser. Auto-click requires confirmation before it is enabled. It chooses one time per 30-second round, starting between 5 and 25 seconds after betting opens, and skips submission when five seconds remain.
 
 ## Round sync
 
-Open **V-32 Monitor → Server settings** to choose **This Mac only**, an **SSH tunnel**, or a **Direct address**. The app uploads captured rounds in batches and retries when the server is unreachable. The local game and history remain available while sync is offline.
+Open **Gecko.v2 Build → Server settings** to choose **This Mac only**, an **SSH tunnel**, or a **Direct address**. The app uploads captured rounds in batches and retries when the server is unreachable. The local game and history remain available while sync is offline.
 
 The destination must run a version of this project that supports `POST /api/sync/rounds`. On the server, start the monitor with `MONITOR_DATA_ONLY=1 npm start` to accept uploads and reject game-control requests. The API binds to loopback. Use the app's SSH option or a trusted HTTPS endpoint that forwards to it.
 

@@ -75,13 +75,16 @@ public final class MainActivity extends Activity {
     }
     private void signIn(String message){
         generation++; token=null; busy=false;  root.removeAllViews();
-        text(root,"V-32 Monitor",29,TEXT,26);
+        ImageView logo=new ImageView(this);
+        logo.setImageResource(R.drawable.gecko);
+        root.addView(logo,dp(78),dp(78));
+        text(root,getString(R.string.app_name),29,TEXT,14);
         text(root,"Sign in with your desktop account.",16,MUTED,8);
         EditText user=field("Username",false),pass=field("Password",true);
         Button go=button("Sign in",true);
         TextView feedback=text(root,message,14,BAD,14);
         feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        text(root,"V-32 Monitor  ·  Android 1.0.7",12,MUTED,26);
+        text(root,"Gecko.v2 Build  ·  Android 1.0.8",12,MUTED,26);
         pass.setOnEditorActionListener((v,action,key)->{
             if(action!=EditorInfo.IME_ACTION_DONE)return false;
             go.performClick(); return true;

@@ -14,9 +14,9 @@ function example(round,timer,strong) {
   return {round,lines:[...report.finish(result),'Offline example · no submission']};
 }
 const examples=[example('CUTOFF',4,false),example('COMBINATION',18,true),example('PRICE-CHECK',18,false)];
-process.stdout.write(`<!doctype html><meta charset="utf-8"><title>V-32 · Calculation preview</title>
+process.stdout.write(`<!doctype html><meta charset="utf-8"><title>Gecko.v2 · Calculation preview</title>
 <style>body{max-width:720px;margin:6vh auto;padding:16px;background:#0d131d;color:#e8eef5;font:15px/1.6 system-ui}h1{font-size:24px}p{color:#acc0d4}</style>
-<h1>V-32 · Offline calculation preview</h1>
+<h1>Gecko.v2 · Offline calculation preview</h1>
 <p>Synthetic history only. The combination example uses an extreme sample of 200 identical outcomes to exercise every position. Nothing is sent to a game.</p>
 <play-activity></play-activity>
 <script>let receive;window.desktop={onState:fn=>receive=fn};
