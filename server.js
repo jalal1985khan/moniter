@@ -110,7 +110,8 @@ function createMonitor({
   const receiptHoldMessage = backendPlay
     ? 'Auto-click paused. Check My Bet, then choose Review previous bet in the sidebar.'
     : 'Auto-click paused: the last submission or its result could not be verified. Check My Bet before turning Auto-click off and back on.';
-  const receipts = require('./lib/confirmed-bets').ledger(store);
+  const {ledger,reviewRow,reviewHistory}=require('./lib/confirmed-bets');
+  const receipts = ledger(store);
   const betTracking = store.loadBetTracking();
   const executionLog=journal(betTracking, data=>store.saveBetTracking(data),backendExecution);
   executionLog.recover();
@@ -205,6 +206,7 @@ function createMonitor({
         review: betTracking.review || null,
         receiptHoldReason: settings?.autoClickReceiptHold ? settings.autoClickReceiptHoldReason : null,
         confirmed: receipts.summary(session,capture.round),
+        reviewedAt: betTracking.lastReview?.at??null,
         calculation,
         lastAction: lastAutoClickAction,
         lastConfirmedBet: lastConfirmedAutoBet,
@@ -974,6 +976,7 @@ function createMonitor({
     const at = Date.now();
     const lost = outcome === 'lost' && settings.autoClickPauseAfterLoss;
     const next = { ...betTracking, lastReview: { ...review, outcome, at } };
+    next.reviews=[...reviewHistory(betTracking),reviewRow(next.lastReview)].slice(-100);
     delete next.review;
     if (lost) next.lossAt = at;
     const updated = { ...settings, autoClickReceiptHold: false,
@@ -1855,7 +1858,7 @@ function createMonitor({
       if (embedded?.page() && !stopping && frame) return reconnect(frame);
     },
     onEmbeddedNavigation: page => setTimeout(() => autoOpenGame(page), 4000),
-    confirmedPage: receipts.page,
+    confirmedPage: offset=>({...receipts.page(offset),reviews:reviewHistory(betTracking).slice().reverse()}),
     roundsFrom: (offset, limit) => rounds.slice(offset, offset + limit),
     gamePages: () => (context ? context.pages() : []), // For the end-to-end tests.
     clickNumberAndAmount: (num, amt) => clickGameNumberAndAmount(num, amt),

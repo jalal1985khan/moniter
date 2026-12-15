@@ -6,7 +6,9 @@
   --accent:#5b9bff;--good:#5fc28f;--warn:#f5c04a;--bad:#ef7b7a}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
-body{background:var(--bg);color:var(--text);font:13px/1.45 -apple-system,system-ui,sans-serif;border-right:1px solid var(--line);overflow-y:auto;user-select:none;-webkit-user-select:none}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--text);font:13px/1.45 -apple-system,system-ui,sans-serif;border-right:1px solid var(--line);overflow-y:auto;user-select:none;-webkit-user-select:none}
+#ui,#offline{flex:1;min-height:0;overflow-y:auto}
+#appVersion{flex:none;border-top:1px solid var(--line);padding:9px 16px;text-align:center;color:var(--muted);font-size:12px;user-select:text;-webkit-user-select:text}
 .group{padding:14px 16px;border-bottom:1px solid var(--line)}
 .head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
 h2{margin:0;font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);font-weight:600}
@@ -100,8 +102,13 @@ button.wide{display:block;width:100%;margin-top:8px}
     <div class="kv" id="limits" style="margin-top:0"></div>
   </section>
 </div>
+<footer id="appVersion" hidden></footer>
 <script>
 const $ = id => document.getElementById(id);
+window.desktop.getVersion?.().then(version => {
+  $('appVersion').textContent = 'V-32 Monitor · v' + version;
+  $('appVersion').hidden = false;
+});
 const money = n => n == null || !Number.isFinite(Number(n)) ? '–' : (Number(n) < 0 ? '−' : '') + '₹' + Math.abs(Number(n)).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const RUNNING = ['starting', 'waiting', 'live', 'stale'];
 const CAP = {stopped: 'Stopped', starting: 'Opening…', waiting: 'Waiting for the game', live: 'Live', stale: 'No new rounds', error: 'Error'};
@@ -182,13 +189,17 @@ function render() {
   } else if (receiptHold) {
     const reasons = {
       'interrupted-submission': 'The app closed or restarted during a bet submission.',
+      'combination-incomplete': 'The monitor could not verify every position.',
       'unconfirmed-submission': 'The game did not confirm the last bet.',
       'backend-review': 'An earlier server wager needs review. Check My Bet in the sidebar.',
       'unmatched-result': 'The monitor could not match the last confirmed bet to a result.',
     };
     const reason = reasons[ac.receiptHoldReason];
     const bet = ac.review?.receipt;
-    const details = bet ? [bet.marketRound && 'Round ' + bet.marketRound,
+    const details = bet?.basket ? ['Round '+bet.marketRound,
+      (bet.matched?.length??0)+'/'+bet.basket.legs.length+' verified',
+      'Planned '+bet.basket.legs.map(l=>(l.side==='lay'?'Lay':'Back')+' P'+l.number+' '+money(l.amount)).join(', ')].join(' · ')
+      : bet ? [bet.marketRound && 'Round ' + bet.marketRound,
       bet.number && 'P' + bet.number, bet.amount && money(bet.amount)].filter(Boolean).join(' · ') : '';
     showMsg([reason, details, 'Check the earlier wager in My Bet. A new prediction hit cannot settle it.'].filter(Boolean).join(' '), 'warn');
   }

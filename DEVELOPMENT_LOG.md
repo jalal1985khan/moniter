@@ -1,5 +1,30 @@
 # V-32 development log
 
+## 2026-12-13 IST — Android APK window for the monitor dashboard
+
+**Status** Local working changes only. New untracked android/ directory in the monitor repository; nothing committed. No monitor or backend JavaScript touched, so live decisions, desktop controls and paper strategies are unaffected. No deployment.
+
+### What was built
+
+An Android companion app that shows the monitor dashboard on a phone. The monitor API only answers loopback-addressed requests, so the phone cannot load it directly: in SSH tunnel mode the app forwards the monitor port through SSH (the same approach as the desktop app's SSH mode) and then shows http://127.0.0.1:<monitor port> in a WebView. Direct address mode also exists for anyone who already runs their own tunnel or HTTPS forwarding. Settings (server, ports, password or pasted OpenSSH private key) are stored in the app's private SharedPreferences; nothing is built into the APK. The tunnel runs in a foreground service with a stoppable notification and reconnects with backoff. The forwarded local port must match the monitor port because the monitor checks the Host header.
+
+### Changed files
+
+android/ (new: Gradle project, Java sources, resources, wrapper pinned to Gradle 8.10.2, README). DEVELOPMENT_LOG.md (this entry). No other file touched; existing uncommitted changes in both repositories are preserved.
+
+### Verification
+
+Toolchain installed on this Mac: Homebrew openjdk@17 17.0.21.1 and Android SDK platform 35 with build-tools 35.0.0. `cd android && ./gradlew assembleDebug` completes (BUILD SUCCESSFUL, 33 tasks) and copies android/dist/v32-monitor-android-debug.apk (3.4 MB, minSdk 26, targetSdk 35). apksigner verifies the debug signature; dexdump shows MainActivity, SettingsActivity, TunnelService and Config plus the bundled JSch fork. Monitor and backend suites were not re-run because no JavaScript changed.
+
+### Limitations
+
+Debug-signed only; there is no release signing configuration. The SSH host key is not verified, matching the desktop tunnel's behaviour. Credentials sit in SharedPreferences on the device. The app shows the dashboard only: capture and game input still run on the desktop app or a server-side capture, and a MONITOR_DATA_ONLY receiver shows synced rounds without a live game. The tunnel fails fast if the monitor port is already forwarded on the phone. The APK has not yet been installed on a device or emulator.
+
+### Next work
+
+1. Install on a phone (`adb install -r android/dist/v32-monitor-android-debug.apk`), point it at the monitor host and check the dashboard renders and live events stream over the tunnel.
+2. If the APK should ship beyond this machine, add a release signing configuration and rebuild.
+
 ## 2026-12-13 IST — Duplicate-round backtest consistency and missing-odds accounting
 
 **Status** Local working changes only. No live execution, desktop UI, schema migration or deployment. Experimental strategies remain paper-only; nothing in the live decision path reads the offline report.
@@ -194,3 +219,57 @@ Serial suite passed 187/187. Verified ad hoc Mac arm64 1.0.17 ZIP, packaged sour
 
 ## 1.0.17 release handoff
 Desktop settings, shared validation and session choices pair with backend 0fc415d. All 67 focused tests passed on the release rerun. Deployment and installation remain pending. Verify both revisions together in demo.
+
+## Sidebar version · Mac 1.0.18
+desktop/main.js and preload.js expose app.getVersion() to sidebar.html. Footer stays visible while controls scroll. Checked packaged files, ad hoc signature and ZIP, plus offline and connected layout with mocked IPC at 340×410 and 340×1300. Local Apple Silicon build only. Next verify on installation. No backend change.
+
+## Receipt visibility · Mac 1.0.19
+lib/clicker.js checks visible receipt tables with explicit sides, nested headings, named stake/odds columns and round IDs when provided. lib/confirmed-bets.js and server.js retain the most recent 100 manual reviews separately from verified totals, including the legacy last review. desktop/history.html, sidebar.html, main.js and monitor.html show review evidence and configuration warnings. No backfill from balance changes. Original live DOM unavailable, so missed receipts remain unresolved.
+189 serial tests passed including activity, confirmed-bets, receipt-review and PostgreSQL. Eight focused UI/review checks passed separately. Verified packaged files, ad hoc signature and Apple Silicon ZIP. No live execution, settings changes, install, push or deployment. Next compare a sanitized My Bet receipt fixture with detected evidence in demo.
+
+## Windows 1.0.19
+Built x64 and ARM64 NSIS installers and portable ZIPs under desktop/dist/release-1.0.19/windows using windows.cjs with CLI version and output overrides. Verified application architectures, ASAR version, packaged UI and receipt logic, installer and ZIP payloads and SHA256SUMS.txt. Local unsigned builds only. Next run a demo installation on each Windows architecture. No live execution or deployment.
+
+## Android 1.0.1 · desktop account sign-in
+Replaced Android's legacy SSH viewer with native MainActivity and AccountApi using desktop HTTPS authentication, session, rounds, limits, history and logout. Updated Android manifest, Gradle, resources and README. Built offline, verified APK signature and INTERNET-only permissions, installed over 1.0.0 on V2408 and verified launch with two input fields and button. No account credentials used. Authenticated dashboard and sign-out need a demo-account check. Read-only mobile client, no game execution or backend changes.
+
+## Android 1.0.2 · Auto-play settings
+Android MainActivity and PlaySettings load and save account preferences with confirmation, stale settings check and server response checks. Updated Android build version, README and tests/PlaySettingsTest.java. Verified fixture validation against lib/game.js, compiled signed debug APK, installed on V2408 and verified launch/version. No live settings requests or orders. Next use a demo account to check authenticated save and desktop refresh. Desktop session arming and mode selection remain on desktop.
+
+## Android 1.0.3 · Shared desktop screens and foreground game
+Updated android/app/build.gradle, MainActivity, AccountApi, Phone, Android assets and README. The build copies an explicit list of shared desktop views, capture, clicker and game logic. The native bridge keeps credentials separate from the game. Session arming is explicit and foreground-only. Backend claims bind round, session, device observation, price and expiry. Local receipt journal survives sign-out and interruption. Desktop reviews stay on desktop.
+
+Verified offline debug build, settings fixtures, android/tests/screens.cjs and android/tests/execution.cjs with isolated Chrome fixtures. Checked 360px layout, stale edits, mode choices, decision skip, verified and uncertain execution, duplicate suppression, round, clock, origin, Back and Lay and sample capture. Verified APK signature, INTERNET-only manifest, installed on V2408 and verified cold launch and version. No live wagers, production changes or account authentication tests. No push.
+
+Next verify with a separate demo account on Android. Check game origin, frame accessibility, round attribution, receipt markup and CSV export. Top-level execution only. Cross-origin iframe capture unavailable. Desktop single stakes unavailable in lifecycle responses. See android/README.md for history bounds and build steps.
+
+## Android 1.0.4 · Live view sizing
+Changed Android index.html, dashboard.js and Phone.java to hide the empty game WebView before capture, show an explicit start prompt and measure live controls and activity content. The monitor panel scrolls above two thirds of the available height. Updated app version, README and screens.cjs. Offline build, APK signature, phone-width browser fixtures and synthetic execution suite passed. Installed and launched on V2408 after confirming capture was off. No review or play actions. Next verify signed-in Live view and expansion with a demo account on device.
+
+## Android 1.0.5 · Overview current round
+Android bridge.js, dashboard.js and Phone.java show current round, fresh countdown, verified Back/Lay stakes and Lay liability where price is known. Uses mobile capture or desktop observation when mobile capture is off. Backend diagnostics/lifecycle.js now returns verified single amounts locally. No migration. Production still needs that backend change for desktop singles. Verified tests/diagnostics.test.js, Android screens and execution fixtures, APK signature, installation and launch on V2408. No live orders or production changes. Next compare a demo round with My Bet after sign-in.
+
+## Android 1.0.6 · Session Overview
+Added Playing session, Auto-click activity and editable limits in Android bridge.js. Dashboard and play.js supply desktop decisions, phone events and session counts. Updated version and screens.cjs. Verified 360px fixtures, active loss progress, recovery text, settings navigation, log expansion, synthetic execution, signed debug APK and Vivo V2408 installation and launch. Temporary network warning cleared before installation. No new backend changes or live actions. Verify signed-in session values on device next.
+
+## JEV phases 1–3 · Experimental scoring
+Added backend/intelligence/jev probability, combinations, joint-ev and risk-analysis modules. Smoke-tested the 46 distinct plans with a synthetic complete market. Uses a fixed 100-observation fair prior and paper stakes, net market fees and partial-fill loss stress. No production or decision wiring. Next verify chronological replay and shadow isolation.
+
+## JEV phase 4 · Walk-forward replay
+Added backtest.js and reports.js using the existing decidePlay baseline at fixed equal paper stakes. The chronological holdout excludes gaps, duplicates, late quotes and incomplete markets. Full fills are hypothetical. No production changes. Next run deterministic replay and shadow integration checks.
+
+## JEV phase 5 · Isolated server shadow and verification
+Added backend/intelligence/jev/shadow.js, demo.js, benchmark.js and README.md, expanded reports and replay, and wired backend/server.js after the response finishes. Added tests/jev.test.js and extended tests/postgres-demo.js. V32_JEV_SHADOW defaults off. No live decision changes, migration, push or deployment. Authenticated reports are account/device scoped and bounded in memory. The baseline and paper records describe decisions under assumed full fills, not actual orders.
+
+Verification from monitor root: node --test --test-concurrency=1 tests/*.test.js tests/postgres-demo.js passed 195/195. Focused JEV and PostgreSQL suite passed 6/6 after worker and replay refinements. Both git diff --check runs clean. Synthetic benchmark via node backend/intelligence/jev/benchmark.js, seeds 42–51, 10,000 generated results, 2,000 holdout markets, 2% fee, ₹100 fixed unit, ₹1,000 cap. Baseline prediction net −₹3,937.44 on ₹200,000 reserve, drawdown ₹9,124.08. JEV net −₹5,689.50 on ₹394,535 reserve, drawdown ₹14,178.00. Ahead in 4/10 runs. JEV Brier 0.67036 versus fair prior 0.66878. Observed p95 evaluation 0.238 ms excluding I/O. Synthetic constant prices only. No evidence for live activation. Next replay isolated historical quotes with explicit commission via node backend/intelligence/jev/demo.js /path/to/private-fixture.json --details. Keep private data and unrelated working changes out of commits.
+
+## JEV production preparation
+Pushed and verified backend main e1e5585 and monitor main 0998ff1. Clean staged release passed six focused tests including isolated PostgreSQL. Unrelated local changes and private imports excluded. Public health and readiness returned OK. Two SSH attempts to the saved target timed out before authentication. Production not updated. Prepared local backend/dist/deploy-jev.sh pinned to backend revision with systemd flag, readiness check and rollback. bash -n passed, script not executed on server. Next confirm current Ubuntu SSH target and apply during an idle session. No live selector changes.
+
+## Desktop 1.0.20 · Browser metadata privacy
+Updated desktop/main.js, browser-privacy.js, package.json and windows.cjs. Added desktop/privacy-check.cjs for isolated loopback redirects, frames, fetch and browser APIs in default and persistent partitions. Electron 39.8.10 on macOS sent Browser for eight requests with no Sec-CH-UA headers. JavaScript can still read Chromium and OS versions. Twelve related tests passed. Built unsigned local Windows x64 and ARM64 EXEs and ZIPs, checked payloads and privacy module. No backend change, deployment or installation. Next verify in a fresh Windows demo session. Old website logs remain unchanged.
+
+## Mac 1.0.20 and Android 1.0.7 · Privacy release
+Desktop browser-privacy.js covers Mac and Windows. Mac packaging uses mac.cjs and package-mac.sh, excludes server.json, signs locally and verifies extracted Apple silicon and Intel archives. Android Phone and AccountApi set Browser for WebViews, account requests and CSV export. Version and README updated. Both main branches include the previously pending receipt, desktop, Android and verified single-stake source changes. Private imports, local state and distribution files excluded.
+
+Verified 195 project tests, eight Electron loopback requests, both ZIP signatures and hashes, Android screens, synthetic execution, PrivacyTest.java and debug APK signature and bytecode. No Android device connected. No installation or deployment. Next verify browser compatibility on-device. OS and Chromium data can remain available outside the User-Agent.

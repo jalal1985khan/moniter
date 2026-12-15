@@ -1,0 +1,61 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'local.v32monitor.android'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "local.v32monitor.android"
+        minSdk 26
+        targetSdk 35
+        versionCode 8
+        versionName "1.0.7"
+    }
+
+    buildTypes {
+        debug { }
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// Drop a copy of the finished APK into android/dist/ with a stable name.
+tasks.register('copyDebugApk', Copy) {
+    from layout.buildDirectory.file('outputs/apk/debug/app-debug.apk')
+    into "${rootDir}/dist"
+    rename 'app-debug.apk', 'v32-monitor-android-debug.apk'
+}
+afterEvaluate {
+    tasks.named('assembleDebug') { finalizedBy('copyDebugApk') }
+}
+
+def screens = tasks.register('sharedScreens', Sync) {
+    inputs.file("build.gradle")
+    into layout.buildDirectory.dir('generated/screens')
+    from('../../desktop') {
+        include 'game-controls.js','sidebar.html','monitor.html','session.html','practice.html','overview.html',
+            'charts.html','history.html','odds.html','predictions.html','activity.js',
+            'native.js','native.css','risk-controls.js'
+        filesMatching('*.html') {
+            filter { line -> line.replace('<head>', '<head><meta name="viewport" content="width=device-width,initial-scale=1"><script src="bridge.js"></script>')
+                .replace('</head>', '<style>@media(max-width:640px){body{min-width:0!important;overflow-x:auto!important}input,select,button{min-height:36px;max-width:100%}input[type=checkbox]{min-height:16px}form{min-width:0!important}.trend,.grid2,.ways,.pick-strip,.grid,.row2,.cols,.two,.split,.pair,.fields{grid-template-columns:minmax(0,1fr)!important}.card,section,main{min-width:0;overflow-x:auto}header,footer,.actions,.toolbar{flex-wrap:wrap}body{overflow-wrap:anywhere}}</style></head>')
+                .replace('Starting enables real Auto-click bets.', 'To enable phone Auto-click, start a new session, then arm it in Live view.')
+                .replace('This Mac · all sessions · local time','Verified stakes · mobile receipts and recent desktop combinations · desktop singles excluded')
+                .replace('Local receipt history unavailable.', 'Desktop receipt history unavailable.')
+                .replace('Starts with a new session','Not armed')
+                .replace('Auto-click can place real bets.', 'Auto-click can place real bets on an armed device. Arm this phone separately in Live view.') }
+        }
+    }
+    from('../../lib') { include 'game.js','capture.js','clicker.js','position-executor.js'
+        filesMatching('position-executor.js') { filter { line -> line.replace('module.exports={validBasket,executeBasket};','window.basketValidator=validBasket;') } } }
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/screens'))
+tasks.named('preBuild') { dependsOn screens }

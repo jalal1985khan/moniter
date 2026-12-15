@@ -8,6 +8,7 @@ if (location.protocol === 'file:' && location.pathname.endsWith('/login.html')) 
   });
 } else if (location.protocol === 'file:') {
   contextBridge.exposeInMainWorld('desktop', {
+    getVersion: () => ipcRenderer.invoke('app:version'),
     getConfig: () => ipcRenderer.invoke('config:get'),
     saveConfig: c => ipcRenderer.invoke('config:save', c),
     retry: () => ipcRenderer.invoke('app:retry'),

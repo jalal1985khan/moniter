@@ -1,5 +1,6 @@
 // V-32 Monitor desktop app. Capture and game input run on this computer.
 const { app, BaseWindow, BrowserWindow, WebContentsView, Menu, Tray, nativeImage, Notification, ipcMain, shell, dialog, clipboard } = require('electron');
+require('./browser-privacy').configureBrowserPrivacy(app);
 const http = require('http');
 const { spawn } = require('child_process');
 const fs = require('fs');
@@ -392,7 +393,7 @@ const NATIVE_DATA = {
   dashboard: st => ({ odds: { win: st.odds && st.odds.win }, values: (st.values || []).slice(-1), liveValues: st.liveValues, total: st.total, latest: lastCalc && lastCalc.latest }),
   charts: st => ({ session: st.session, settings: st.settings, values: st.values, total: st.total, win: st.odds && st.odds.win, pastSessions: st.pastSessions }),
   odds: st => ({ odds: st.odds, calc: lastCalc && lastExact && { obs: lastCalc.obs, exact: lastExact.exact, cardNames: lastExact.cardNames } }),
-  history: st => ({ confirmedCount:st.autoClick?.confirmed?.total, values: st.values, gaps: st.gaps, total: st.total, pastSessions: st.pastSessions }),
+  history: st => ({ reviewedAt:st.autoClick?.reviewedAt, confirmedCount:st.autoClick?.confirmed?.total, values: st.values, gaps: st.gaps, total: st.total, pastSessions: st.pastSessions }),
   practice: st => ({ practice: st.practice, practiceMethods: st.practiceMethods, settings: st.settings,
     balance: st.capture && st.capture.balance, odds: { win: st.odds && st.odds.win } }),
   predictions: st => ({
@@ -678,7 +679,7 @@ async function sideAct(name, data = {}) {
         const receipt = review.receipt;
         const description = receipt?.basket
           ? 'Round '+receipt.marketRound+' · Check every position and the combined net result. Confirmed '+
-            receipt.matched.length+'/'+receipt.basket.legs.length+' · '+
+            (receipt.matched?.length??0)+'/'+receipt.basket.legs.length+' · Planned '+
             receipt.basket.legs.map(l=>l.side+' P'+l.number+' ₹'+l.amount).join(', ')
           : receipt
           ? [receipt.marketRound && 'Round ' + receipt.marketRound,
@@ -1347,6 +1348,7 @@ function openSettings() {
   settingsWin.on('closed', () => { settingsWin = null; });
 }
 
+ipcMain.handle('app:version', () => app.getVersion());
 ipcMain.handle('config:get', () => config || START);
 ipcMain.handle('key:unlock', async (_e, passphrase) => {
   const r = await unlockKey(String(passphrase || ''));
@@ -1412,7 +1414,12 @@ if (!app.requestSingleInstanceLock()) {
     if (loginRequired && !signedIn) loginWin?.focus();
     else if (app.isReady()) showWindow();
   });
-  app.whenReady().then(() => loginRequired ? openLogin() : launchDesktop());
+  app.whenReady().then(() => {
+    app.userAgentFallback = app.userAgentFallback
+      .replace(/\s+(?:V-32\s*Monitor|v32-monitor-desktop)\/[^\s]+/gi, '')
+      .replace(/\s+Electron\/[^\s]+/gi, '');
+    return loginRequired ? openLogin() : launchDesktop();
+  });
 }
 
 function openLogin() {

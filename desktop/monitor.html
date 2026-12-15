@@ -90,6 +90,7 @@ fieldset,.grid>label{min-width:0}
       <label>Maximum per round (₹)<input name="autoClickAmount" type="number" min="1" step="any" placeholder="e.g. 1000" aria-describedby="amountNote"></label>
     </div>
     <small id="amountNote" role="status"></small>
+    <small id="stakeWarning" role="status" style="color:var(--warn)"></small>
     <details id="exchangeFee">
       <summary>Exchange fee (required for Lay modes)</summary>
       <label>Does the exchange take a fee when you win?
@@ -128,7 +129,21 @@ let resetPending=false, supported=true;
 const NUM = ['autoClickRecoveryTarget','budget', 'lossLimit', 'profitTarget', 'timeLimitMin', 'newestSide', 'autoClickNumber', 'autoClickAmount', 'autoClickSmartStreakTrigger', 'autoClickSmartStreakMult'];
 const BOOL = ['alarmSound', 'autoReconnect', 'autoOpenGame', 'autoClick', 'autoClickPauseAfterLoss', 'autoClickSmartStreak'];
 const resetButton=document.getElementById('resetRecovery');
+function updateStakeWarning() {
+  const stake=Number(f.autoClickFixedAmount.value), cap=Number(f.autoClickAmount.value);
+  const loss=Number(f.lossLimit.value);
+  const warnings=[];
+  if(f.autoClickAmountMode.value==='fixed' && stake>0) {
+    if(cap>0 && cap<stake*2) warnings.push('The round maximum cannot fit two fixed stakes. Back + Lay can only place Back.');
+    if(loss>0 && !f.lossLimit.disabled) warnings.push('One lost Back stake uses '+(100*stake/loss).toFixed(1)+'% of the stop-loss.');
+  }
+  if(f.autoClickSmartStreak.checked) warnings.push('Smart 11-streak overrides the target number.');
+  document.getElementById('stakeWarning').textContent=warnings.join(' ');
+}
+f.addEventListener('input',updateStakeWarning);
+f.addEventListener('change',updateStakeWarning);
 const sync = () => {
+  updateStakeWarning();
   const enabled=f.autoClickPauseAfterLoss.checked;
   if (!enabled) resetPending=false;
   f.autoClickRecoveryTarget.disabled=resetButton.disabled=!enabled || !supported;
@@ -183,6 +198,7 @@ window.desktop.monitorInit().then(s => {
     document.getElementById('backendPracticeNote').hidden = false;
   }
   applyRisk=setupRiskControls(f,s);
+  updateStakeWarning();
   f.budget.focus();
 }).catch(error => {
   document.getElementById('err').textContent = error.message;

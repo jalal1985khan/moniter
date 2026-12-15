@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.V32" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#10161E</item>
+        <item name="android:colorAccent">#82B4FF</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

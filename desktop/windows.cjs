@@ -3,8 +3,8 @@ const {build} = require('./package.json');
 module.exports = {
   ...build,
   files: build.files.filter(file => file !== 'server.json'),
-  extraMetadata:{version:'1.0.13'},
-  directories:{output:'dist/release-1.0.13/windows'},
+  extraMetadata:{version:'1.0.20'},
+  directories:{output:'dist/release-1.0.20/windows'},
   artifactName:'V32-${version}-${arch}.${ext}',
   win:{target:['zip','nsis'],signExecutable:false},
   nsis:{oneClick:false,perMachine:false,allowToChangeInstallationDirectory:true,include:null},

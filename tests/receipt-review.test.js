@@ -62,6 +62,9 @@ for (const outcome of ['won', 'lost', 'void']) {
     assert.equal(calls.at(-1).receipt,undefined);
     const journal = JSON.parse(fs.readFileSync(path.join(dataDir,'bet-tracking.json')));
     assert.equal(journal.lastReview.outcome,outcome);
+    assert.equal(m.confirmedPage().reviews[0].outcome,outcome);
+    assert.equal(m.confirmedPage().total,0);
+    assert.equal(journal.reviews.length,1);
     assert.equal(journal.review,undefined);
   });
 }

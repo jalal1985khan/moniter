@@ -34,3 +34,16 @@ test('a duplicate poll preserves the claim and previews do not count as executio
   log.record('a',{},state,{shouldBet:true});
   assert.deepEqual(log.read('a').rounds,[{round:'R1',polls:2,outcome:'claimed',reason:'Approved'}]);
 });
+
+test('single stakes appear only for verified executions, without turning price limits into fills', async()=>{
+  const {lifecycle}=require('../backend/diagnostics/lifecycle');
+  const rows=['verified','uncertain'].map((status,i)=>({
+    round_id:'test-'+i,observed_at:Date.now(),matches:[],
+    instruction:{number:11,side:'lay',amount:1000,maximumOdds:3,execution:{status}}
+  }));
+  const db={query:async sql=>({rows:sql.includes('monitor_play_claims')?rows:[]})};
+  const [verified,uncertain]=await lifecycle(db,'account','device');
+  assert.equal(verified.amount,1000);
+  assert.equal(verified.price,undefined);
+  assert.equal(uncertain.amount,undefined);
+});

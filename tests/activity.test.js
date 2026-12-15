@@ -142,6 +142,7 @@ test('monitor aligns amount controls and saves Auto or Fixed independently of ta
   assert.ok(await fixed.isHidden());
   await mode.selectOption('fixed');
   assert.equal(await fixed.inputValue(),'1000');
+  assert.match(await page.locator('#stakeWarning').innerText(),/cannot fit two fixed stakes.*50.0%.*overrides/);
   assert.ok(await page.locator('[name=autoClickSmartStreakMult]').isDisabled());
   for(const selector of ['#amountFields input','#recovery input,#resetRecovery','#streak select,#streak input','[name=autoClickNumber],[name=autoClickAmountMode]']){
     const [a,b]=await page.locator(selector).evaluateAll(els=>els.map(el=>[el.getBoundingClientRect().top,el.offsetHeight]));

@@ -58,6 +58,15 @@ button:disabled{opacity:.4}
     <div class="ph"><span class="meta" id="betPage"></span><div class="sp"></div><button id="newerBets">Newer</button><button id="olderBets">Older</button></div>
   </section>
 
+  <section class="panel" id="reviewPanel" hidden aria-labelledby="reviewHeading">
+    <div class="ph"><h2 id="reviewHeading">Manual reviews</h2><span class="meta">Latest 100 · local time</span></div>
+    <div class="pb">Outcomes entered after checking My Bet. Only verified positions count toward the totals above.</div>
+    <div class="scrollx"><table>
+      <thead><tr><th>Reviewed at</th><th>Round</th><th>Planned positions</th><th>Verified</th><th>Reported outcome</th></tr></thead>
+      <tbody id="reviewRows"></tbody>
+    </table></div>
+  </section>
+
   <section class="panel" aria-labelledby="psH">
     <div class="ph"><h2 id="psH">Past sessions</h2><span class="meta" id="psMeta"></span></div>
     <div class="scrollx"><table>
@@ -113,6 +122,15 @@ async function showBets(offset) {
   $('olderBets').disabled=!data || offset+40>=data.total;
   $('betPage').textContent='';
   if(!data) { $('betTotals').textContent='Local receipt history unavailable.'; betRevision=null; return; }
+  $('reviewRows').replaceChildren();
+  $('reviewPanel').hidden=!data.reviews?.length;
+  for(const review of data.reviews||[]) {
+    const tr=$('reviewRows').insertRow();
+    const planned=review.planned.map(l=>(l.side==='lay'?'Lay':'Back')+' P'+l.number+' '+(l.amount?money(l.amount):'')).join(', ');
+    const verified=review.matched==null?'—':review.matched+'/'+review.planned.length;
+    const outcome={won:'Won',lost:'Lost',void:'Void or never placed'}[review.outcome];
+    for(const text of [when(review.at),review.round||'—',planned||'—',verified,outcome||'—']) tr.insertCell().textContent=text;
+  }
   betOffset=offset;
   $('betTotals').textContent='Back '+data.back.count+' · '+money(data.back.amount)+' staked    |    Lay '+data.lay.count+' · '+money(data.lay.amount)+' staked    |    Lay liability '+(data.lay.liability==null?'—':money(data.lay.liability))+(data.saveFailed?' · Some entries may not persist.':'');
   $('betPage').textContent=data.total?(offset+1)+'–'+(offset+data.rows.length)+' of '+data.total:'No verified receipts recorded yet.';
@@ -130,8 +148,8 @@ async function showBets(offset) {
 $('newerBets').onclick=()=>showBets(Math.max(0,betOffset-40));
 $('olderBets').onclick=()=>showBets(betOffset+40);
 window.desktop.onState(s => {
-  if(!s) { betRequest++; betRevision=null; $('confirmedRows').replaceChildren(); $('betTotals').textContent=''; }
-  else if(betRevision!==s.confirmedCount) { betRevision=s.confirmedCount; showBets(0); }
+  if(!s) { $('reviewPanel').hidden=true; $('reviewRows').replaceChildren(); betRequest++; betRevision=null; $('confirmedRows').replaceChildren(); $('betTotals').textContent=''; }
+  else { const revision=[s.confirmedCount,s.reviewedAt].join('/'); if(betRevision!==revision) { betRevision=revision; showBets(0); } }
   $('offline').classList.toggle('hidden', !!s);
   $('ui').classList.toggle('hidden', !s);
   if (!s) { lastTotal = null; return; }

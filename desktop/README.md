@@ -19,4 +19,4 @@ npm start
 npm run dist:mac
 ```
 
-The build script puts both Mac installers in `dist/`. To preconfigure round sync for new installs, copy `server.example.json` to `server.json` before building.
+The Mac build creates locally signed Apple silicon and Intel ZIPs in `dist/release-1.0.20/`. These builds are not notarized. Both Mac and Windows builds exclude server.json. Run `./node_modules/.bin/electron privacy-check.cjs` to verify browser metadata against a loopback server.
