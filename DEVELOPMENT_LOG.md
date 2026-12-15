@@ -290,3 +290,8 @@ Updated backend/admin.html, server.js, downloads.js, gecko.png and README.md. Ad
 
 ## Gecko.v2 Build main release · December 16
 Backend main c46c7a2 verified remotely. Monitor release includes desktop, Android, public UI, tests and staging script. All 22 focused JEV, position, download and PostgreSQL tests passed, along with syntax and whitespace checks. Private imports, original unused image and installer artifacts excluded. No deployment or live activation. Next update both server checkouts and transfer backend/dist/downloads per backend/README.md.
+
+## Admin Google Drive link · December 16
+Updated backend/admin.html, backend/downloads.js and tests/downloads.test.js. The public folder link appears below sign-in even without local installers. Existing direct downloads remain. The download test passed and a 360px browser check opened the supplied Drive folder in a new tab. Local only. Next deploy the updated backend and verify /admin.
+
+Admin download release prepared with backend ee9a1c9. Download test passed. Production pull and restart remain pending.
