@@ -200,7 +200,7 @@ test('desktop session uses saved model and requires independent JEV confirmation
       win:{},localMonitor:null,randomUUID:()=> 'test',setRemoteSession(){},syncLocalSession:async()=>{},
       dialog:{showMessageBox:async(_,options)=>{dialog=options;return {response};}},
       backendRequest:async(path,data)=>{
-        if(path==='/v1/settings')return {settings,jevLiveSupported:true,splitSupported:true};
+        if(path==='/v1/settings')return {settings,jevLiveSupported:true,negativeSplitSupported:true,splitSupported:true};
         order={path,data};return {session:{}};
       }
     });
@@ -217,7 +217,7 @@ test('desktop session uses saved model and requires independent JEV confirmation
       else {
         assert.equal(order.path,'/v1/session/start-positions');
         assert.equal(order.data.positions,autoClickModel);
-        if(autoClickModel==='split')assert.ok(order.data.confirmSplit&&order.data.splitCap===1000&&order.data.splitProtocol===1);
+        if(autoClickModel==='split')assert.ok(dialog.detail.includes("negative estimated return")&&order.data.acceptNegativeSplit===true&&order.data.confirmSplit&&order.data.splitCap===1000&&order.data.splitProtocol===1);
         else assert.equal(order.data.confirmJev,true);
       }
     }

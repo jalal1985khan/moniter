@@ -351,3 +351,21 @@ test('split follows changed historical ranks and settles the combined result',()
   x.rounds=[...x.rounds,...x.rounds,{round:'gap',gap:true,n:8,t:x.now-500}];
   assert.match(decidePlay(x).reason,/waiting for attributed/);
 });
+
+test('only explicitly confirmed split sessions can select the highest negative return',()=>{
+  const x=splitInput();
+  x.observation.snapshot.odds.back={8:2,9:2,10:2,11:2};
+  x.request.acceptNegativeSplit=true;
+  assert.equal(decidePlay(x).shouldBet,false);
+  x.session.limits.acceptNegativeSplit=true;
+  const d=decidePlay(x);
+  assert.ok(d.shouldBet&&d.basket.ev<0,d.reason);
+  assert.equal(d.basket.legs.length,2);
+  assert.equal(d.basket.reserve,1000);
+  assert.match(d.reason,/estimated net ₹-/);
+  x.limits.lossLimit=10;
+  assert.equal(decidePlay(x).shouldBet,false);
+  x.limits.lossLimit=1950;
+  x.observation.snapshot.timer=0;
+  assert.equal(decidePlay(x).shouldBet,false);
+});

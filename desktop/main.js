@@ -965,15 +965,15 @@ ipcMain.handle('session:submit', async (_e, d) => {
     if (backendSessions) {
       const limits = await backendSessionLimits(d);
       if(!pendingRemoteStart) {
-        const {settings,pairedLaySupported,jevLiveSupported,splitSupported}=await backendRequest('/v1/settings');
+        const {settings,pairedLaySupported,jevLiveSupported,splitSupported,negativeSplitSupported}=await backendRequest('/v1/settings');
         let positions;
         if(settings.autoClick) {
           const history=settings.autoClickNumber==='auto' && !settings.autoClickSmartStreak;
           if(settings.autoClickModel==='split'){
-            if(!splitSupported) return {ok:false,error:'Update the server before starting probability split.'};
+            if(!splitSupported||!negativeSplitSupported) return {ok:false,error:'Update the server before starting probability split.'};
             const choice=await dialog.showMessageBox(sessionWin||win,{
               type:'warning',message:'Place real bets with probability split?',
-              detail:'Each eligible round splits ₹'+settings.autoClickAmount+' across 2–4 Back bets. A winner can still mean a net loss. Partial fills can leave you exposed.',
+              detail:'Each eligible round splits ₹'+settings.autoClickAmount+' across 2–4 Back bets. This includes rounds where every group has a negative estimated return after fees. You can lose the full round amount. Partial fills can leave you exposed.',
               buttons:['Cancel','Place real bets'],defaultId:0,cancelId:0,
             });
             if(choice.response!==1) return {ok:false,error:'Session start cancelled.'};
@@ -1017,7 +1017,7 @@ ipcMain.handle('session:submit', async (_e, d) => {
           }
         }
         pendingRemoteStart={id:randomUUID(),startBalance:startBal,...(positions==='jev'?{confirmJev:true}:{}),
-          ...(positions==='split'?{confirmSplit:true,splitProtocol:1,splitCap:settings.autoClickAmount}:{}),
+          ...(positions==='split'?{confirmSplit:true,acceptNegativeSplit:true,splitProtocol:1,splitCap:settings.autoClickAmount}:{}),
           ...(positions?{positionProtocol:1,positions}:{})};
       }
       const { session } = await backendRequest(pendingRemoteStart.positions?

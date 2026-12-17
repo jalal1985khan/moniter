@@ -155,7 +155,7 @@ const sync = () => {
   const jev=f.autoClickModel.value==='jev';
   const split=f.autoClickModel.value==='split';
   document.getElementById('modelNote').textContent=split
-    ? 'The backend compares the top 2, 3 and 4 players. It splits one round maximum by estimated chance and skips if no group has positive estimated returns after fees. A winning player can still leave a net loss.'
+    ? 'The backend compares the top 2, 3 and 4 players. It splits one round maximum by estimated chance and chooses the highest estimated return after fees, even when all estimates are negative. A winning player can still leave a net loss.'
     : !jevAvailable
     ? 'JEV is unavailable on this server. Choose Without JEV for standard play.'
     : jev ? 'Experimental. Compares Back and Lay combinations after fees. Requires History-based targeting, Smart 11-streak off and a known fee. Confirm real bets at session start.'

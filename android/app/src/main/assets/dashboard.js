@@ -334,20 +334,20 @@ window.connect=w=>{
       if(!(balance>0))throw Error('Enter the starting balance in Controls.');
       const positions=original.autoClick && ['split','jev'].includes(original.autoClickModel)?original.autoClickModel:w.document.getElementById('positionMode')?.value;
       if(positions&&positions!=='history'&&!Number.isFinite(original.historyCommissionPct))throw Error('Set the exchange fee in Settings first.');
-      if(positions==='split'&&!confirm('Place real bets with probability split? Each eligible round splits ₹'+original.autoClickAmount+' across 2–4 Back bets. Even a winning player can leave a loss. Partial fills are possible.'))throw Error('Start cancelled.');
+      if(positions==='split'&&!confirm('Place real bets with probability split? Each eligible round splits ₹'+original.autoClickAmount+' across 2–4 Back bets. This includes rounds where every group has a negative estimated return after fees. You can lose the full round amount. Partial fills are possible.'))throw Error('Start cancelled.');
       if(positions==='jev'){
         const stake=original.autoClickAmountMode==='fixed'?original.autoClickFixedAmount:100;
         if(!confirm('Place real bets with experimental JEV? Up to four Back/Lay bets at ₹'+stake+' each per round. Cap ₹'+original.autoClickAmount+' includes Lay liability. Estimates can be wrong and you can lose money.'))throw Error('Start cancelled.');
       }
       if(!confirm('Start shared session at ₹'+balance+' and save these limits? Phone Auto-click must be armed separately.'+(original.autoClick?' An armed desktop may submit real bets. Lay liability can exceed the stake.':'')))throw Error('Start cancelled.');
       const p=await fresh(original);
-      if(positions==='split'&&!p.splitSupported)throw Error('Update the server for probability split.');
+      if(positions==='split'&&(!p.splitSupported||!p.negativeSplitSupported))throw Error('Update the server for probability split.');
       if(positions==='jev'&&!p.jevLiveSupported)throw Error('JEV live play is unavailable.');
       if(positions&&!p.pairedLaySupported)throw Error('Update the server for Lay modes.');
       if((await api('session')).session)throw Error('A session is already active.');
       await api('settings/session-limits',limits(d));
       const id=crypto.randomUUID();
-      await api(positions?'session/start-positions':'session/start',{id,startBalance:balance,...(positions==='split'?{confirmSplit:true,splitProtocol:1,splitCap:original.autoClickAmount}:{}),...(positions==='jev'?{confirmJev:true}:{}),...(positions?{positionProtocol:1,positions}:{})});
+      await api(positions?'session/start-positions':'session/start',{id,startBalance:balance,...(positions==='split'?{confirmSplit:true,acceptNegativeSplit:true,splitProtocol:1,splitCap:original.autoClickAmount}:{}),...(positions==='jev'?{confirmJev:true}:{}),...(positions?{positionProtocol:1,positions}:{})});
       owned=id;sessionCanArm=original.autoClick;finish();
     })
   };

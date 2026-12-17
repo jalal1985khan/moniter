@@ -322,3 +322,7 @@ Shared desktop/monitor.html and desktop/main.js, Android dashboard.js and screen
 
 ## 2026-12-17 · Ubuntu deployment command
 - Added scripts/deploy-production.sh for fast-forward updates of both main checkouts, production dependencies, service restart and health polling. Verified with bash -n only. No production execution or automatic rollback. After pushing both repositories, run through SSH during a maintenance window and verify the printed revisions.
+
+## 2026-12-17 · Negative estimates in confirmed split sessions
+- Updated backend/{server,positions,probability-split}.js, desktop/{main.js,monitor.html}, android/app/src/main/assets/dashboard.js and tests/{positions.test,activity.test,postgres-demo}.js. New split confirmations explicitly include negative estimated returns. The backend records consent at session start and ranks by estimated net after fees. Existing sessions retain their prior policy.
+- 26 focused tests passed with node --test tests/positions.test.js tests/activity.test.js tests/postgres-demo.js including isolated PostgreSQL, loss limits and clock checks. Desktop and Android JS syntax and both Git diff checks passed. Negative estimates imply expected losses and full stakes remain at risk. No live orders, push, deployment or build. Next run the full isolated suite and package updated clients before rollout.
