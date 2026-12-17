@@ -149,7 +149,7 @@ function render() {
     $('previewMessage').textContent = 'Waiting for the game preview…';
   }
   control(false);
-  timer(c, on);
+  refreshClock();
   const panel=$('positions'), ledger=S?.confirmed;
   panel.hidden=!ledger;
   if(ledger) {
@@ -174,8 +174,32 @@ function render() {
   }
   celebrate(on);
   overlay(on);
+  updateClockTags();
 }
 
+// Display only. The executor still requires fresh table odds and a live clock.
+function secondsLeft() {
+  const c=S?.capture;
+  if(!LIVE.includes(c?.status)||!Number.isInteger(c.timer)) return null;
+  const age=Date.now()-(c.timerAt ?? Date.now());
+  if(age<0||age>=3000) return null;
+  return Math.max(0,c.timer-Math.floor(age/1000));
+}
+function updateClockTags(){
+  const left=secondsLeft();
+  for(const tag of document.querySelectorAll('[data-clock]')){
+    tag.textContent=left==null?'':' · ⏳ '+left+'s';
+    tag.className=left<=5?'down':'up';
+  }
+}
+function refreshClock(){
+  const t=secondsLeft();
+  if($('timer').dataset.tick===String(t))return;
+  $('timer').dataset.tick=String(t);
+  timer({timer:t},t!=null);
+  updateClockTags();
+}
+setInterval(refreshClock,100);
 function timer(c, on) {
   const el = $('timer'), t = c && c.timer;
   if (!on || t == null) { el.hidden = true; return; }
@@ -237,7 +261,7 @@ function overlay(on) {
     requestAnimationFrame(() => requestAnimationFrame(() => card && card.classList.add('flipped')));
     revealTimer = setTimeout(() => { $('reveal').innerHTML = ''; }, 3600);
   }
-  const c = S.capture, values = S.values || [], win = S.win || {}, A = S.liveAuto;
+  const c = S.capture, values = S.values || [], win = S.win || {}, A = S.liveAuto?.nextPick ? S.liveAuto : null;
   const last = values[values.length - 1], n = Math.min(OV_N, values.length);
   const now = share(values.slice(-OV_N)), before = share(values.slice(-OV_N - 1, -1));
   const likely = PLAYERS.reduce((a, b) => (win[b] > win[a] ? b : a));
@@ -247,7 +271,7 @@ function overlay(on) {
   if (size === 'min') {
     ov.className = 'ov min';
     $('body').innerHTML = `<div class="ov-mini">${A ? `<span class="flat">auto</span> <span class="dot" style="background:${COLOR[A.nextPick]}"></span><b>P${A.nextPick}</b> <span class="flat">${esc(A.nextMethod.replace('Always ', ''))}</span>` : ''}`
-      + `${last != null ? ` · last P${last}` : ''}${c.timer != null ? ` · ⏳ ${c.timer}s` : ''}${evTag} · best odds P${likely}${c.balance != null ? ` · ${money(c.balance)}` : ''}`
+      + `${last != null ? ` · last P${last}` : ''}<span data-clock></span>${evTag} · best odds P${likely}${c.balance != null ? ` · ${money(c.balance)}` : ''}`
       + `<span class="ov-btns"><button data-ov="normal" title="Restore">▢</button></span></div>`;
     return;
   }
@@ -261,7 +285,7 @@ function overlay(on) {
       + `<td class="${diff == null ? 'flat' : diff > 0.0005 ? 'up' : diff < -0.0005 ? 'down' : 'flat'}">${diff == null ? '–' : pp(diff)}</td></tr>`;
   }).join('');
   const btns = `<span class="ov-btns"><button data-ov="min" title="Minimise">–</button><button data-ov="${size === 'max' ? 'normal' : 'max'}" title="${size === 'max' ? 'Normal size' : 'Maximise'}">${size === 'max' ? '❐' : '□'}</button></span>`;
-  const timerTag = c.timer != null ? ` · <span class="${c.timer <= 5 ? 'down' : 'up'}">⏳ ${c.timer}s</span>` : '';
+  const timerTag = '<span data-clock></span>';
   $('body').innerHTML = `<h4>WIN % · LAST ${n} ROUNDS${timerTag}${c.balance != null ? ` · BAL ${money(c.balance)}` : ''}${btns}</h4>`
     + `<table><thead><tr><th>Player</th><th>True</th><th>Last ${n}</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>`
     + pickStrip(likely, last, win, A)

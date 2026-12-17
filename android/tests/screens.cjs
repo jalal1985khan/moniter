@@ -27,7 +27,7 @@ calc.win=game.exact().win;calc.review=game.reviewQuotedRounds([],null,0,calc.win
      ? 0 : schedule(fn,ms,...args);
    window.writes=[];
    const settings={budget:10000,lossLimit:500,profitTarget:1000,timeLimitMin:60,autoClickNumber:'auto',autoClick:true,autoClickAmount:500,historyCommissionPct:0};
-   window.data={settings:{settings,riskControlsSupported:true,recoveryControls:true,pairedLaySupported:true,jevLiveSupported:true},session:{session:null},
+   window.data={settings:{settings,riskControlsSupported:true,recoveryControls:true,pairedLaySupported:true,splitSupported:true,jevLiveSupported:true,jevModelSettings:true},session:{session:null},
     'session/history':{sessions:[]},rounds:{total:1,items:[{payload:{n:11,t:123456789}}]},'history/analytics':c,
     'auto-click/lifecycle':{claims:[{round:'123456',number:11,status:'review'}]},'history/strategy-review':c.review};
    window.Mobile={resize:n=>window.heightRequest=n,journal:()=>'{}',save:()=>true,deviceId:()=>'mobile',desktopId:()=>'desktop',call(id,path,body){
@@ -103,7 +103,18 @@ calc.win=game.exact().win;calc.review=game.reviewQuotedRounds([],null,0,calc.win
  await p.click('#controls');await check('sidebar');
  assert(await f.locator('#reviewBet').isVisible());
  await f.locator('#startBal').fill('5000');await f.locator('#startSession').click();await check('session');
- assert.equal(await f.locator('#positionMode option').count(),7);
+ assert.equal(await f.locator('#positionMode option').count(),6);
+ assert.equal(await f.locator('#positionMode option[value=jev]').count(),0);
+ await p.evaluate(()=>{data.settings.settings.autoClickModel='split';navigate('sidebar')});
+ await check('sidebar');
+ await f.locator('#startBal').fill('5000');await f.locator('#startSession').click();await check('session');
+ assert.equal(await f.locator('#positionMode').inputValue(),'split');
+ assert(await f.locator('#positionMode').isDisabled());
+ await p.evaluate(()=>{data.settings.settings.autoClickModel='jev';navigate('sidebar')});
+ await check('sidebar');
+ await f.locator('#startBal').fill('5000');await f.locator('#startSession').click();await check('session');
+ assert.equal(await f.locator('#positionMode').inputValue(),'jev');
+ assert(await f.locator('#positionMode').isDisabled());
  await p.click('#settings');await check('monitor');
  assert.equal(await f.locator('[name=budget]').inputValue(),'10000');
  await p.evaluate(()=>data.settings.settings.budget=12000);

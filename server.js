@@ -252,7 +252,7 @@ function createMonitor({
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i], roundIndex = rounds.length + i;
       const wasWaiting = autoClickWaitingForPrediction;
-      const signal = V32.autoPrediction(history);
+      const signal = wasWaiting ? V32.autoPrediction(history.slice(-1000)) : {};
       let lost = false, unknown = false;
       for (let j = pendingConfirmedBets.length - 1; j >= 0; j--) {
         const bet = pendingConfirmedBets[j];
@@ -400,7 +400,10 @@ function createMonitor({
     const roundChanged = !!(observedRound && observedRound !== capture.round);
     const patch = { lastSnapshotAt: now };
     if (snap.round) patch.round = String(snap.round).slice(0, 40);
-    if (snap.timer !== undefined) patch.timer = snap.timer;
+    if (snap.disconnected || snap.marketClosed || roundChanged || snap.timer !== undefined) {
+      patch.timer = snap.disconnected ? null : snap.marketClosed ? 0 : snap.timer ?? null;
+      patch.timerAt = now;
+    }
     const o = snap.odds;
     const okTable = t => t && V32.PLAYERS.every(p => Number(t[p]) > 1 && Number(t[p]) < 1000);
     if (o && (okTable(o.back) || okTable(o.odd))) {
@@ -488,6 +491,8 @@ function createMonitor({
       }
       if (r.side && side === 'auto') patch.side = r.side;
       lastStrip = strip;
+      // Score only the forecast saved before this single, continuous result.
+      const prior = resuming ? null : capture.liveAuto;
       if (r.added.length) {
         const stripLossMs = briefStripLossAt === null || stripGapTiming?.readableAt == null
           ? null : stripGapTiming.readableAt - briefStripLossAt;
@@ -580,6 +585,18 @@ function createMonitor({
           ? `More rounds passed than the row holds; the whole row was added and marked as a gap (${new Date(now).toLocaleTimeString()}).`
           : 'Capture restarted: rounds played while it was off are missing, so the first new result is marked as a gap.';
         else if (/gap|restarted/.test(capture.note || '')) patch.note = 'Reading results live.';
+      }
+      if (!prior || r.added.length || prior.total !== rounds.length) {
+        const previous = prior?.total === rounds.length - 1 && r.added.length === 1 &&
+          !rounds.at(-1)?.gap && !snap.disconnected ? prior.nextPick : null;
+        const history = rounds.slice(-1000).map(row => row.n);
+        const choice = V32.autoChoose(history);
+        patch.liveAuto = {
+          total: rounds.length, nextPick: history.length ? V32.SYSTEMS[choice.method](history) : null,
+          nextMethod: choice.method, rounds: Math.max(0,choice.rounds), hitRate: choice.hitRate,
+          lastAuto: previous, aN: (prior?.aN || 0) + Number(previous != null),
+          aHits: (prior?.aHits || 0) + Number(previous != null && previous === history.at(-1)),
+        };
       }
     }
 
@@ -1017,7 +1034,7 @@ function createMonitor({
       const requestedAt = Date.now();
       const decision = await backendPlay({
         calculations:true,
-        ...observation, execute: true, positionProtocol:1, sessionArmed: desktopAutoClickSession === session,
+        ...observation, execute: true, positionProtocol:1, splitProtocol:1, sessionArmed: desktopAutoClickSession === session,
         receiptHold: !!settings.autoClickReceiptHold,
         receipt: pendingConfirmedBets[0],
         pendingBet: pendingConfirmedBets.length > 1,
@@ -1459,7 +1476,7 @@ function createMonitor({
     if (embedded || context) await stop('');
     url = u.href; store.saveUrl(url);
     lastStrip = null;
-    setCapture({ status: 'starting', note: 'Opening the game window…', url, lastSnapshotAt: 0, lastRoundAt: 0, waitingWarning: false, startedAt: Date.now(), firstBalance: null });
+    setCapture({ status: 'starting', liveAuto:null, timer:null, note: 'Opening the game window…', url, lastSnapshotAt: 0, lastRoundAt: 0, waitingWarning: false, startedAt: Date.now(), firstBalance: null });
     if (embedded) {
       setCapture({ status: 'waiting', note: 'Open the game in the Live tab to capture results.' });
       try {
@@ -1849,11 +1866,11 @@ function createMonitor({
       market, roundQuote, ambiguousQuote, quotedMarketClosedAt, nextMarketRound, openPriceWithoutClock,
       settledQuoteRound, zeroSince, unchangedStripMarkets: [...unchangedStripMarkets],
     }),
-    onEmbeddedSnapshot(snap, frame) {
+    onEmbeddedSnapshot(snap, frame, observedAt) {
       if (!embedded?.page() || stopping) return;
       if (snap.results?.length >= 5) gameFrame = frame;
       if (snap.disconnected) reconnect(frame);
-      onSnapshot(snap);
+      onSnapshot(snap, observedAt);
     },
     onEmbeddedReconnect(frame) {
       if (embedded?.page() && !stopping && frame) return reconnect(frame);

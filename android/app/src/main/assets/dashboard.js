@@ -98,8 +98,6 @@ function emit(){
   if(page==='sidebar'&&s.session)s.settings={...s.settings,...s.session.limits};
   liveListener?.(s);
   for(const fn of listeners)fn(s);
-  const p=state.calc?.liveAuto, n=p?.nextPick, chance=state.win?.[n];
-
   const recent=allBets().find(c=>c.round===state.capture.round&&c.sessionId===state.session?.id);
   const positions=recent?bets([recent]).rows.map(l=>l.side+' P'+l.number+' ₹'+l.amount).join(' · '):'';
   if(page==='live'&&!phase)$('status').textContent=positions||action?.error||action?.note||'';
@@ -110,12 +108,20 @@ function emit(){
   $('status').hidden=!captureId;
   $('latest').hidden=!captureId;
   $('latest').textContent=state.values.slice(-10).reverse().join('   ')||'Waiting for results';
-  $('info').textContent=(captureId?state.capture.note||'Reading game':'Start capture in Controls')+
-    ($('overlay').checked&&chance?' · P'+n+' '+(chance*100).toFixed(1)+'% · '+(state.capture.timer??'–')+'s':'');
+  renderClock();
   const b=bets(allBets().filter(c=>c.sessionId===state.session?.id));
   $('stakes').textContent=hold?'Review in Controls · '+hold.round:!receiptsReady?'Receipts unavailable':
     'Verified · Back '+b.back.count+' ₹'+b.back.amount+' · Lay '+b.lay.count+' ₹'+b.lay.amount+' · Liability '+(b.lay.liability==null?'—':'₹'+b.lay.liability)+(b.unknown?' · Singles excluded':'');
 }
+function renderClock(){
+  const c=state.capture, pick=(c.liveAuto??state.calc?.liveAuto)?.nextPick;
+  const age=Date.now()-(c.timerAt??c.lastSnapshotAt??lastAt);
+  const left=age>=0&&age<3000&&Number.isInteger(c.timer)?Math.max(0,c.timer-Math.floor(age/1000))+'s':'–';
+  const label=(captureId?c.note||'Reading game':'Start capture in Controls')+
+    ($('overlay').checked?(pick?' · Auto P'+pick:'')+' · '+left:'');
+  if($('info').textContent!==label)$('info').textContent=label;
+}
+setInterval(()=>{if(page==='live'&&captureId)renderClock();},150);
 async function refresh(force=false){
   if(loading||writing)return;
   loading=true;
@@ -294,7 +300,7 @@ window.connect=w=>{
     }),
     monitorInit:async()=>{
       const p=await api('settings');original=p.settings;
-      return {...original,recoveryControls:p.recoveryControls,backendAttribution:true};
+      return {...original,recoveryControls:p.recoveryControls,splitSupported:p.splitSupported,jevModelSettings:p.jevModelSettings,jevLiveSupported:p.jevLiveSupported,backendAttribution:true};
     },
     monitorSave:d=>write(async()=>{
       const data={...original,...d,...limits(d)};
@@ -303,7 +309,7 @@ window.connect=w=>{
       const p=await fresh(original);
       if(data.autoClickAmountMode==='fixed'&&!p.fixedStakeSupported)throw Error('Fixed stakes require a server update.');
       const saved=await api('settings',data);
-      if(!saved.settings||saved.settings.autoClick!==data.autoClick)throw Error('Save could not be verified. Reload settings.');
+      if(!saved.settings||saved.settings.autoClick!==data.autoClick||saved.settings.autoClickModel!==data.autoClickModel)throw Error('Save could not be verified. Reload settings.');
       state.settings=saved.settings;finish();
     }),
     sessionInit:async()=>{
@@ -313,28 +319,35 @@ window.connect=w=>{
         const select=w.document.createElement('select');select.id='positionMode';
         const choices={'':'Single position',independent:'Independent Lay',medium:'Medium · up to 1 Lay',aggressive:'Aggressive · up to 2 Lays',attack:'Attack · up to 3 Lays'};
         if(original.autoClickNumber==='auto'&&!original.autoClickSmartStreak)choices.history='History combinations';
-        if(choices.history&&p.jevLiveSupported)choices.jev='JEV · Place real bets';
-        for(const [key,text] of Object.entries(choices))select.add(new w.Option(text,key));
+        if(original.autoClickModel==='split'){
+          select.add(new w.Option('Probability split · Top 2–4 Back','split'));
+          select.disabled=true;
+        } else if(original.autoClickModel==='jev'){
+          select.add(new w.Option('With JEV · Real bets','jev'));
+          select.disabled=true;
+        } else for(const [key,text] of Object.entries(choices))select.add(new w.Option(text,key));
         label.append(select);w.document.getElementById('realAutoNote').before(label);
       }
       return {settings:original,backendSessions:true,autoClick:state.autoClick,methods,balance,typed:!!typed};
     },
     sessionSubmit:d=>write(async()=>{
       if(!(balance>0))throw Error('Enter the starting balance in Controls.');
-      const positions=w.document.getElementById('positionMode')?.value;
+      const positions=original.autoClick && ['split','jev'].includes(original.autoClickModel)?original.autoClickModel:w.document.getElementById('positionMode')?.value;
       if(positions&&positions!=='history'&&!Number.isFinite(original.historyCommissionPct))throw Error('Set the exchange fee in Settings first.');
+      if(positions==='split'&&!confirm('Place real bets with probability split? Each eligible round splits ₹'+original.autoClickAmount+' across 2–4 Back bets. Even a winning player can leave a loss. Partial fills are possible.'))throw Error('Start cancelled.');
       if(positions==='jev'){
         const stake=original.autoClickAmountMode==='fixed'?original.autoClickFixedAmount:100;
         if(!confirm('Place real bets with experimental JEV? Up to four Back/Lay bets at ₹'+stake+' each per round. Cap ₹'+original.autoClickAmount+' includes Lay liability. Estimates can be wrong and you can lose money.'))throw Error('Start cancelled.');
       }
       if(!confirm('Start shared session at ₹'+balance+' and save these limits? Phone Auto-click must be armed separately.'+(original.autoClick?' An armed desktop may submit real bets. Lay liability can exceed the stake.':'')))throw Error('Start cancelled.');
       const p=await fresh(original);
+      if(positions==='split'&&!p.splitSupported)throw Error('Update the server for probability split.');
       if(positions==='jev'&&!p.jevLiveSupported)throw Error('JEV live play is unavailable.');
       if(positions&&!p.pairedLaySupported)throw Error('Update the server for Lay modes.');
       if((await api('session')).session)throw Error('A session is already active.');
       await api('settings/session-limits',limits(d));
       const id=crypto.randomUUID();
-      await api(positions?'session/start-positions':'session/start',{id,startBalance:balance,...(positions==='jev'?{confirmJev:true}:{}),...(positions?{positionProtocol:1,positions}:{})});
+      await api(positions?'session/start-positions':'session/start',{id,startBalance:balance,...(positions==='split'?{confirmSplit:true,splitProtocol:1,splitCap:original.autoClickAmount}:{}),...(positions==='jev'?{confirmJev:true}:{}),...(positions?{positionProtocol:1,positions}:{})});
       owned=id;sessionCanArm=original.autoClick;finish();
     })
   };

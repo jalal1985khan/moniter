@@ -50,7 +50,7 @@ async function decide(snapshot,observedAt){
   if(!current()||journal.hold||phase||journal.lastRound===round||!Number.isFinite(snapshot.balance))return;
   const identity={deviceId,sessionId,round,observedAt};
   const d=await api('auto-click/decision',{...identity,execute:true,sessionArmed:true,calculations:true,
-    positionProtocol:1,receipt:journal.pending,lossAt:journal.lossAt,resultGap:!!state.capture.resultGapPending});
+    positionProtocol:1,splitProtocol:1,receipt:journal.pending,lossAt:journal.lossAt,resultGap:!!state.capture.resultGapPending});
   const receivedAt=Date.now();
   calculation={at:receivedAt,round,lines:d.calculations||[d.reason||'No details']};
   if(d.settledRound&&d.settledRound===journal.pending?.marketRound)delete journal.pending;

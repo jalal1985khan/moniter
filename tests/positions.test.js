@@ -292,3 +292,62 @@ test('live JEV requires explicit consent and honors shared execution gates',()=>
     assert.ok(result.shouldBet===false && result.reason && !result.basket,String(change));
   }
 });
+
+function splitInput(count=4,cap=1000){
+  const x=input();
+  x.session.limits={positions:'split',confirmSplit:true,splitCap:cap};
+  Object.assign(x.request,{sessionArmed:true,splitProtocol:1});
+  Object.assign(x.settings,{autoClickNumber:'auto',autoClickAmountMode:'auto',autoClickAmount:cap,historyCommissionPct:2,autoClickModel:'split'});
+  x.rounds=[{round:'prior',n:11,t:x.now-1234}];
+  x.observation.snapshot.odds={back:{8:count===4?30:3,9:count>=3?14:3,10:4,11:3}};
+  return x;
+}
+test('probability split compares 2–4 Back groups with one confirmed maximum',async()=>{
+  for(const count of [2,3,4]){
+    const d=decidePlay(splitInput(count));
+    assert.ok(d.shouldBet,d.reason);
+    const b=d.basket;
+    assert.deepEqual(b.legs.map(l=>l.number),[11,10,9,8].slice(0,count));
+    assert.equal(b.legs.reduce((s,l)=>s+l.amount,0),1000);
+    assert.ok(b.legs.every((l,i)=>l.side==='back'&&l.amount>=100&&(!i||l.amount<b.legs[i-1].amount)));
+    const receipt=l=>({ok:true,verified:true,receipt:{via:'receipt table'},detail:{odds:l.price},player:l.number,amount:l.amount});
+    assert.ok((await executeBasket(b,receipt,()=>{})).ok);
+    let calls=0;
+    const partial=await executeBasket(b,l=>++calls===1?receipt(l):{ok:false},()=>{});
+    assert.ok(partial.unconfirmed&&calls===2&&partial.matched.length===1);
+    await assert.rejects(executeBasket({...b,reserve:999},receipt,()=>{}),/Invalid/);
+    await assert.rejects(executeBasket({...b,legs:[b.legs[0],b.legs[0]]},receipt,()=>{}),/Invalid/);
+  }
+  for(const cap of [200,299,300,399,401,999]){
+    const d=decidePlay(splitInput(4,cap));
+    assert.ok(d.shouldBet,d.reason);
+    assert.ok(d.basket.legs.every(l=>l.amount>=100));
+    assert.equal(d.basket.legs.reduce((s,l)=>s+l.amount,0),cap);
+  }
+});
+test('split skips incompatible sessions, negative estimates, stale history and risk failures',()=>{
+  for(const change of [x=>delete x.request.splitProtocol,x=>delete x.request.sessionArmed,x=>delete x.session.limits.confirmSplit,
+    x=>x.settings.autoClickAmount=500,x=>x.settings.historyCommissionPct=null,x=>x.settings.autoClickAmountMode='fixed',
+    x=>x.settings.autoClickSmartStreak=true,x=>x.settings.autoClickNumber='11',x=>x.rounds=[],
+    x=>x.rounds[0].t=x.now+1,x=>x.rounds[0].round='COMBO1',x=>x.observation.snapshot.timer=0,
+    x=>x.limits.lossLimit=5,x=>x.observation.snapshot.odds.back={8:2,9:2,10:2,11:2}]){
+    const x=splitInput(2); change(x);
+    const d=decidePlay(x);
+    assert.ok(d.shouldBet===false&&d.reason&&!d.basket,String(change));
+  }
+});
+test('split follows changed historical ranks and settles the combined result',()=>{
+  const x=splitInput();
+  x.rounds=Array.from({length:80},(_,i)=>({round:'r'+i,n:8,t:x.now-5000+i}));
+  const d=decidePlay(x);
+  assert.ok(d.shouldBet,d.reason);
+  assert.equal(d.basket.target,8);
+  const pending={...d.basket.legs[0],basket:d.basket,marketRound:d.round,observedAt:d.observedAt};
+  for(const n of [8,9,10,11]){
+    const settled=reconcile(pending,[{t:x.now,n,quote:{round:d.round}}],x.now);
+    assert.equal(settled.net,d.basket.net[n]);
+    assert.equal(settled.lost,d.basket.net[n]<0);
+  }
+  x.rounds=[...x.rounds,...x.rounds,{round:'gap',gap:true,n:8,t:x.now-500}];
+  assert.match(decidePlay(x).reason,/waiting for attributed/);
+});

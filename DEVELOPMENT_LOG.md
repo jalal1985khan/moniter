@@ -295,3 +295,30 @@ Backend main c46c7a2 verified remotely. Monitor release includes desktop, Androi
 Updated backend/admin.html, backend/downloads.js and tests/downloads.test.js. The public folder link appears below sign-in even without local installers. Existing direct downloads remain. The download test passed and a 360px browser check opened the supplied Drive folder in a new tab. Local only. Next deploy the updated backend and verify /admin.
 
 Admin download release prepared with backend ee9a1c9. Download test passed. Production pull and restart remain pending.
+
+## Windows x64 portable · December 16
+Packaged Gecko.v2 Build 1.0.21 from the x64 Windows payload with electron-builder --win portable --x64 --prepackaged dist/release-1.0.21/windows/win-unpacked --config windows.cjs -c.directories.output=dist/portable -c.compression=store. Local unsigned EXE and SHA256SUMS.txt in desktop/dist/portable. Embedded archive integrity, x64 payload and app.asar checked. No Windows runtime test, upload or deployment. Next smoke test launch and exit on Windows x64.
+
+## Mac recovery · December 17
+Rebuilt desktop 1.0.21 arm64 via electron-builder --mac --arm64 --dir --config mac.cjs --publish never. Ad-hoc signed and verified the app in Downloads and tested the restored ZIP. No Intel build, launch or deployment. Next launch from Finder.
+
+## Auto forecast and countdown · December 17
+Changed shared server.js, lib/capture.js, desktop/{main.js,embedded.js,overview.html,live.html}, public/{app.js,index.html}, Android dashboard.js. Capture now retains the prior Auto forecast, scores only continuous single results and matches the decision history window. Preserved original sample times, updated embedded polling, coalesced pending updates and aged the displayed clock without extending order authority. No model replacement. Tests in tests/forecast-clock.test.js, tests/postgres-demo.js and desktop/clock-check.cjs.
+
+node --test --test-concurrency=1 tests/*.test.js tests/postgres-demo.js passed 200/200 including demo browser and isolated PostgreSQL. Android offline debug build, screens and synthetic execution passed. Electron five DOM ticks reached host in 247–388 ms vs 860–896 ms at HEAD 581165a (no network). Synthetic fixture(1200,42) from backend/intelligence/jev/demo.js, 200 warm-up then 1,000 stepwise autoPrediction(history.slice(-1000)) forecasts, 461 hits vs 471 always P11, 84 different picks. No live accuracy or profitability finding.
+
+Apple silicon test build with CLI extraMetadata.version=1.0.22 and directories.output=dist/release-1.0.22 locally signed and verified in Downloads. No install, push, server deployment or real wagers. Next deploy the root server.js and lib changes with updated clients, verify capture.liveAuto in an isolated session and compare against consented live observations.
+
+## Account decision model · December 17
+Shared desktop/monitor.html and desktop/main.js, Android dashboard.js and screens.cjs, lib/game.js, backend/server.js, JEV README, tests/activity.test.js and postgres-demo.js now support standard or jev selection in Monitor settings. New Auto-click sessions match saved preferences, a separate confirmation is required for real JEV orders and existing session models persist. No migration. 30 focused tests passed plus Android screen and synthetic execution checks. Verified locally signed Mac arm64 1.0.23 (CLI metadata override) in Downloads and debug APK with model selector. Windows unbuilt. No push, server deployment or installation. Next deploy both updated repositories before using the new selector. With JEV requires V32_JEV_LIVE=1.
+
+## 2026-12-17 · Optional probability split
+
+- Changed backend/probability-split.js, backend/{server,rules,positions}.js, lib/{game,position-executor}.js, server.js, desktop/{main.js,monitor.html}, android/app/src/main/assets/{dashboard,play}.js, tests/{activity.test,positions.test,postgres-demo}.js and android/tests/screens.cjs.
+- New sessions only. The saved split model requires explicit cap confirmation and compatible armed clients. Rank players using attributed earlier results and the game prior. Compare 2–4 Back groups at current prices, skip without positive estimated net after fees, allocate the entire confirmed cap with ₹100 minimum per leg. Existing receipt, clock and risk gates apply.
+- Verified 205 passing with node --test --test-concurrency=1 tests/*.test.js tests/postgres-demo.js including isolated PostgreSQL and browser fixtures. Android offline assembleDebug, screens.cjs and execution.cjs passed. Verified ad hoc signed arm64 Mac 1.0.24 in Downloads and packaged JS. No live wagers, installs, push or deployment. No schema changes.
+- Limits include uncertain probability estimates, possible net loss even when a covered player wins, and partial fills during the existing approval window. No live profitability or device performance verified.
+- Next step is to run node --test tests/positions.test.js tests/activity.test.js tests/postgres-demo.js and stage both repositories together before client rollout. Confirm the saved maximum in a new demo session.
+
+## 2026-12-17 · Ubuntu deployment command
+- Added scripts/deploy-production.sh for fast-forward updates of both main checkouts, production dependencies, service restart and health polling. Verified with bash -n only. No production execution or automatic rollback. After pushing both repositories, run through SSH during a maintenance window and verify the printed revisions.

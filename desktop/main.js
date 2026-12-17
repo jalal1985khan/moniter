@@ -61,7 +61,7 @@ const backendAttribution = backendSessions && (loginRequired || backendProfile.a
 let loginWin, signedIn = false, loginBusy = false, signedInAccount = null;
 let remoteSession = null, remotePastSessions = [], sessionPoll, sessionPollBusy = false, remoteSessionRevision = 0;
 let observationInFlight = false, nextObservationAt = 0;
-let sentReading = null;
+let sentReading = null, queuedReading = null;
 let backendCaptureState = null;
 let backendCaptureId = null;
 // The app's native screens, one view each: { history: WebContentsView, ... }.
@@ -387,14 +387,14 @@ const NATIVE_DATA = {
     const c = st.capture || {}, win = (st.odds && st.odds.win) || null, live = st.liveValues || [];
     const best = win ? [8, 9, 10, 11].reduce((a, b) => (win[b] > win[a] ? b : a)) : null;
     const P = st.practice;
-    return { embedded: true, activity: activitySnapshot(st), capture: { status: c.status, timer: c.timer, balance: c.balance },
+    return { embedded: true, activity: activitySnapshot(st), capture: { status: c.status, timer: c.timer, timerAt:c.timerAt ?? c.lastSnapshotAt, balance: c.balance },
       confirmed: st.autoClick?.confirmed, receiptHold: st.autoClick?.receiptHold,
       values: (st.values || []).slice(-21), total: st.total, latest: st.recent && st.recent[0],
       liveValues: live.length, liveBestHits: live.filter(v => v === best).length, win,
       back: (st.odds && st.odds.back) || (st.tableOdds && st.tableOdds.back) || null, tableOdds: st.tableOdds,
-      practice: P && { ...P, bets: (P.bets || []).slice(-3), curve: undefined }, liveAuto: lastCalc && lastCalc.liveAuto };
+      practice: P && { ...P, bets: (P.bets || []).slice(-3), curve: undefined }, liveAuto: c.liveAuto ?? lastCalc?.liveAuto };
   },
-  dashboard: st => ({ odds: { win: st.odds && st.odds.win }, values: (st.values || []).slice(-1), liveValues: st.liveValues, total: st.total, latest: lastCalc && lastCalc.latest }),
+  dashboard: st => ({ liveAuto:st.capture?.liveAuto ?? lastCalc?.liveAuto, odds: { win: st.odds && st.odds.win }, values: (st.values || []).slice(-1), liveValues: st.liveValues, total: st.total, latest: lastCalc && lastCalc.latest }),
   charts: st => ({ session: st.session, settings: st.settings, values: st.values, total: st.total, win: st.odds && st.odds.win, pastSessions: st.pastSessions }),
   odds: st => ({ odds: st.odds, calc: lastCalc && lastExact && { obs: lastCalc.obs, exact: lastExact.exact, cardNames: lastExact.cardNames } }),
   history: st => ({ reviewedAt:st.autoClick?.reviewedAt, confirmedCount:st.autoClick?.confirmed?.total, values: st.values, gaps: st.gaps, total: st.total, pastSessions: st.pastSessions }),
@@ -438,15 +438,10 @@ const CALC_JS = (values, win, odds, recent, withExact, liveN) => `((values, win,
   const obs = { n: values.length, counts: V32.counts(values), runs: V32.longestStreaks(values), chi: f.chi, unusual: !!f.unusual };
   const t0 = performance.now();
   const lab = V32Models.train(values, { prior: win, odds });
-  // The live view's auto pick, and how Auto has done since capture started (walk-forward).
-  const nextAuto = V32.autoChoose(values);
-  let aHits = 0, aN = 0, lastAuto = null;
-  for (let k = Math.max(1, values.length - liveN); k < values.length; k++) {
-    const h = values.slice(0, k), g = V32.SYSTEMS[V32.autoChoose(h).method](h);
-    aN++; if (g === values[k]) aHits++;
-    if (k === values.length - 1) lastAuto = g;
-  }
-  const liveAuto = { nextPick: V32.SYSTEMS[nextAuto.method](values), nextMethod: nextAuto.method, hitRate: nextAuto.hitRate, rounds: nextAuto.rounds, aHits, aN, lastAuto };
+  // Capture tracks the previous pick incrementally. Never replay the session on timer ticks.
+  const nextAuto = V32.autoChoose(scored);
+  const liveAuto = {nextPick:scored.length ? V32.SYSTEMS[nextAuto.method](scored) : null,
+    nextMethod:nextAuto.method,hitRate:nextAuto.hitRate,rounds:nextAuto.rounds,aN:0,aHits:0,lastAuto:null};
   const out = { scored: scored.length, bt, lab, latest, obs, liveAuto, real: values.length, ms: performance.now() - t0, at: Date.now() };
   if (withExact) out.exactAll = { exact: V32.exact(), cardNames: V32.CARD_NAMES };
   return out;
@@ -457,7 +452,8 @@ async function refreshCalc(force = false) {
   const values = st.values || [], odds = (st.tableOdds && st.tableOdds.back) || null;
   const liveN = (st.liveValues || []).length;
   const key = `${values.length}:${values[values.length - 1]}:${st.tableOdds && st.tableOdds.at}:${liveN}`;
-  if (backendSessions && !force && Math.floor(Date.now() / 15000) === calcKey) return;
+  const backendKey = [captureDeviceId(),backendCaptureState?.total ?? st.total,Math.floor(Date.now()/15000)].join(':');
+  if (backendSessions && !force && backendKey === calcKey) return;
   if (!backendSessions && !force && key === calcKey) return;
   if (calcBusy) { calcAgain = true; return; }
   calcBusy = true;
@@ -469,7 +465,7 @@ async function refreshCalc(force = false) {
       : await calc.webContents.executeJavaScript(CALC_JS(values, st.odds.win, odds, recent, !lastExact, liveN));
     if (r) {
       if (r.exactAll) { lastExact = r.exactAll; delete r.exactAll; }
-      lastCalc = r; calcKey = backendSessions ? Math.floor(Date.now() / 15000) : key;
+      lastCalc = r; calcKey = backendSessions ? backendKey : key;
       for (const n of ['predictions', 'dashboard', 'odds', 'live']) sendNative(n);
     }
   } catch {} finally {
@@ -785,10 +781,14 @@ async function backendSessionLimits(settings) {
   return result?.limits;
 }
 
-async function reportBrowserObservation(snapshot, frame) {
-  const observedAt = Date.now();
+async function reportBrowserObservation(snapshot, frame, observedAt = Date.now()) {
   const captureId = backendCaptureId;
   if (backendAttribution && !captureId) return;
+  if (!backendSessions || !syncState) return;
+  if (observationInFlight) {
+    queuedReading = {snapshot,frame,observedAt,captureId};
+    return;
+  }
   if (backendAttribution && game?.active) {
     const wc=game.view.webContents;
     const check=async()=>{
@@ -802,10 +802,9 @@ async function reportBrowserObservation(snapshot, frame) {
       });
     })?.catch(()=>console.warn('Visual verification unavailable.'));
   }
-  if (!backendSessions || !syncState || observationInFlight) return;
   // A table transition can last less than the normal one-second polling interval.
-  const reading = JSON.stringify([captureId,snapshot.round,snapshot.marketClosed,snapshot.disconnected,snapshot.results]);
-  if (observedAt < nextObservationAt && (!snapshot.ridersCard32 || observationIssue || reading===sentReading)) return;
+  const reading = JSON.stringify([captureId,snapshot.round,snapshot.marketClosed,snapshot.disconnected,snapshot.results,snapshot.timer]);
+  if (observedAt < nextObservationAt && (observationIssue || reading===sentReading)) return;
   sentReading=reading;
   observationInFlight = true;
   nextObservationAt = observedAt + 1000;
@@ -826,7 +825,9 @@ async function reportBrowserObservation(snapshot, frame) {
       }, () => remoteSession?.id === sessionId && captureId === backendCaptureId);
     }
     if (backendAttribution && captureId === backendCaptureId && result.state) {
+      const changed = backendCaptureState?.total !== result.state.total;
       backendCaptureState = result.state;
+      if (changed) void refreshCalc();
       if (lastState) setStatus(summarize({ ...lastState, ...backendCaptureState }));
       sendSidebar();
       sendNatives();
@@ -842,6 +843,10 @@ async function reportBrowserObservation(snapshot, frame) {
     console.error('Browser observation:', error.message);
   } finally {
     observationInFlight = false;
+    const next=queuedReading;
+    queuedReading=null;
+    if(next && next.captureId===backendCaptureId && next.observedAt>observedAt && Date.now()-next.observedAt<3000)
+      void reportBrowserObservation(next.snapshot,next.frame,next.observedAt);
   }
 }
 
@@ -960,34 +965,21 @@ ipcMain.handle('session:submit', async (_e, d) => {
     if (backendSessions) {
       const limits = await backendSessionLimits(d);
       if(!pendingRemoteStart) {
-        const {settings,pairedLaySupported,jevLiveSupported}=await backendRequest('/v1/settings');
+        const {settings,pairedLaySupported,jevLiveSupported,splitSupported}=await backendRequest('/v1/settings');
         let positions;
         if(settings.autoClick) {
           const history=settings.autoClickNumber==='auto' && !settings.autoClickSmartStreak;
-          const {response}=await dialog.showMessageBox(sessionWin||win,{
-            type:'warning',message:'Choose how to start this session',
-            detail:'Back + Lay keeps your Back strategy and checks the other three players. Independent Lay can also play when Back waits.'+
-              (history?' History combinations can place up to four positions.':'')+
-              (settings.autoClickAmountMode==='fixed'?' Fixed stake ₹'+settings.autoClickFixedAmount+' per bet.':'')+
-              ' Round cap ₹'+settings.autoClickAmount+' includes Lay liability. A Lay can lose more than its stake. Estimates are unverified.',
-            buttons:['Cancel','Single position','Independent Lay','Back + Lay',...(history?['Back and Lay combinations']:[]),...(history&&jevLiveSupported?['JEV…']:[])],defaultId:0,cancelId:0,
-          });
-          if(response===0) return {ok:false,error:'Session start cancelled.'};
-          if(response===3 && !pairedLaySupported)
-            return {ok:false,error:'Update the backend before starting Back + Lay.'};
-          if((response===2 || response===3) && !Number.isFinite(settings.historyCommissionPct))
-            return {ok:false,error:'Select the exchange fee or No fee in Monitor settings before starting Lay play.'};
-          if(response===2) positions='independent';
-          if(response===3) {
+          if(settings.autoClickModel==='split'){
+            if(!splitSupported) return {ok:false,error:'Update the server before starting probability split.'};
             const choice=await dialog.showMessageBox(sessionWin||win,{
-              type:'warning',message:'Back + Lay mode',
-              detail:'Medium adds up to 1 Lay, Aggressive up to 2 and Attack up to 3. Only qualifying Lays that fit the round maximum are added. Back can play alone. More positions increase exposure and do not guarantee faster profit.',
-              buttons:['Cancel','Medium','Aggressive','Attack'],defaultId:0,cancelId:0,
+              type:'warning',message:'Place real bets with probability split?',
+              detail:'Each eligible round splits ₹'+settings.autoClickAmount+' across 2–4 Back bets. A winner can still mean a net loss. Partial fills can leave you exposed.',
+              buttons:['Cancel','Place real bets'],defaultId:0,cancelId:0,
             });
-            positions=[null,'medium','aggressive','attack'][choice.response];
-            if(!positions) return {ok:false,error:'Session start cancelled.'};
-          }
-          if(history && jevLiveSupported && response===5){
+            if(choice.response!==1) return {ok:false,error:'Session start cancelled.'};
+            positions='split';
+          } else if(settings.autoClickModel==='jev'){
+            if(!history||!jevLiveSupported) return {ok:false,error:'JEV is unavailable. Review Monitor settings.'};
             if(!Number.isFinite(settings.historyCommissionPct)) return {ok:false,error:'Select the exchange fee in Monitor settings first.'};
             const stake=settings.autoClickAmountMode==='fixed'?settings.autoClickFixedAmount:100;
             const choice=await dialog.showMessageBox(sessionWin||win,{
@@ -997,10 +989,35 @@ ipcMain.handle('session:submit', async (_e, d) => {
             });
             if(choice.response!==1) return {ok:false,error:'Session start cancelled.'};
             positions='jev';
+          } else {
+            const {response}=await dialog.showMessageBox(sessionWin||win,{
+              type:'warning',message:'Choose how to start this session',
+              detail:'Back + Lay keeps your Back strategy and checks the other three players. Independent Lay can also play when Back waits.'+
+                (history?' History combinations can place up to four positions.':'')+
+                (settings.autoClickAmountMode==='fixed'?' Fixed stake ₹'+settings.autoClickFixedAmount+' per bet.':'')+
+                ' Round cap ₹'+settings.autoClickAmount+' includes Lay liability. A Lay can lose more than its stake. Estimates are unverified.',
+              buttons:['Cancel','Single position','Independent Lay','Back + Lay',...(history?['Back and Lay combinations']:[])],defaultId:0,cancelId:0,
+            });
+            if(response===0) return {ok:false,error:'Session start cancelled.'};
+            if(response===3 && !pairedLaySupported)
+              return {ok:false,error:'Update the backend before starting Back + Lay.'};
+            if((response===2 || response===3) && !Number.isFinite(settings.historyCommissionPct))
+              return {ok:false,error:'Select the exchange fee or No fee in Monitor settings before starting Lay play.'};
+            if(response===2) positions='independent';
+            if(response===3) {
+              const choice=await dialog.showMessageBox(sessionWin||win,{
+                type:'warning',message:'Back + Lay mode',
+                detail:'Medium adds up to 1 Lay, Aggressive up to 2 and Attack up to 3. Only qualifying Lays that fit the round maximum are added. Back can play alone. More positions increase exposure and do not guarantee faster profit.',
+                buttons:['Cancel','Medium','Aggressive','Attack'],defaultId:0,cancelId:0,
+              });
+              positions=[null,'medium','aggressive','attack'][choice.response];
+              if(!positions) return {ok:false,error:'Session start cancelled.'};
+            }
+            if(history && response===4) positions='history';
           }
-          if(history && response===4) positions='history';
         }
         pendingRemoteStart={id:randomUUID(),startBalance:startBal,...(positions==='jev'?{confirmJev:true}:{}),
+          ...(positions==='split'?{confirmSplit:true,splitProtocol:1,splitCap:settings.autoClickAmount}:{}),
           ...(positions?{positionProtocol:1,positions}:{})};
       }
       const { session } = await backendRequest(pendingRemoteStart.positions?
@@ -1045,8 +1062,8 @@ function openMonitor() {
 
 ipcMain.handle('monitor:init', async () => {
   if (backendSessions) {
-    const { settings, recoveryControls } = await backendRequest('/v1/settings');
-    return { ...settings, backendAttribution, recoveryControls:!!recoveryControls };
+    const { settings, recoveryControls, splitSupported, jevModelSettings, jevLiveSupported } = await backendRequest('/v1/settings');
+    return { ...settings, backendAttribution, splitSupported, jevModelSettings, jevLiveSupported, recoveryControls:!!recoveryControls };
   }
   const settings = lastState?.settings || null;
   const limits = await backendSessionLimits();
@@ -1056,7 +1073,7 @@ ipcMain.handle('monitor:save', async (_e, d) => {
   if (!backendSessions && d.autoClickAmountMode==='fixed') return {ok:false,error:'Fixed stakes require a backend session.'};
   const was = !!(lastState && lastState.settings && lastState.settings.autoClick);
   // Turning auto-click on places real bets, so it gets the same native confirmation as the sidebar.
-  if (d.autoClick && !was && !await confirmBox('Enable Auto-click for new sessions?', `Starting a new session allows Auto-click to place real bets on ${pickLabel(d.autoClickNumber)} up to ₹${Number(d.autoClickAmount)} per eligible round.`, 'Turn on')) return { ok: false };
+  if (d.autoClick && !was && !await confirmBox('Enable Auto-click for new sessions?', `Starting a new session allows Auto-click to place real bets on ${d.autoClickModel==='split'?'probability-weighted Back bets':d.autoClickModel==='jev'?'experimental JEV Back/Lay combinations':pickLabel(d.autoClickNumber)} up to ₹${Number(d.autoClickAmount)} per eligible round.`, 'Turn on')) return { ok: false };
   if (backendSessions) {
     try {
       const limits = Object.fromEntries(sessionLimitFields.map(key => [key, Number(d[key] ?? 0)]));
@@ -1067,6 +1084,7 @@ ipcMain.handle('monitor:save', async (_e, d) => {
         if (!info.recoveryControls) throw Error('Update the backend before changing the pause or resetting it.');
       }
       const {settings:saved} = await backendRequest('/v1/settings', { ...d, ...limits });
+      if(d.autoClickModel && saved?.autoClickModel!==d.autoClickModel) throw Error('Server did not confirm the decision model.');
       if (d.autoClickAmountMode==='fixed' && (saved?.autoClickAmountMode!=='fixed' || saved.autoClickFixedAmount!==Number(d.autoClickFixedAmount))) throw Error('Server did not confirm the fixed stake.');
       if (d.resetRecovery && !Number.isSafeInteger(saved?.recoveryResetAt)) throw Error('The server did not confirm the pause reset.');
       await post('/api/settings', { ...d, ...limits, recoveryResetAt:saved?.recoveryResetAt });
@@ -1279,9 +1297,9 @@ function createMainWindow() {
   natives = Object.fromEntries(Object.keys(NATIVE).map(n => [n, new WebContentsView({ webPreferences: WEB_PREFS })]));
   for (const v of [calc, notice, ...Object.values(natives), sidebar, toolbar]) { v.setBackgroundColor('#0e1319'); win.contentView.addChildView(v); }
   game = createEmbedded(path.join(runtime, 'lib', 'capture.js'),
-    (snapshot, frame) => {
-      localMonitor?.onEmbeddedSnapshot(snapshot, frame);
-      reportBrowserObservation(snapshot, frame);
+    (snapshot, frame, observedAt) => {
+      localMonitor?.onEmbeddedSnapshot(snapshot, frame, observedAt);
+      reportBrowserObservation(snapshot, frame, observedAt);
     },
     page => localMonitor?.onEmbeddedNavigation(page),
     signedInAccount ? `persist:v32-game-${signedInAccount}` : undefined);

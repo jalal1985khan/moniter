@@ -162,3 +162,64 @@ test('monitor aligns amount controls and saves Auto or Fixed independently of ta
   assert.equal(await page.evaluate(()=>window.saved.autoClickFixedAmount),null);
   assert.equal(await page.evaluate(()=>window.saved.autoClickAmountMode),'auto');
 });
+
+test('decision model persists, needs a fee and cannot silently enable unavailable JEV',async t=>{
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:560,height:740}});
+  await page.addInitScript(()=>{
+    window.desktop={monitorInit:async()=>({autoClick:true,autoClickAmount:1000,budget:5000,lossLimit:2000,
+      splitSupported:!location.search,jevLiveSupported:!location.search,jevModelSettings:true,...JSON.parse(localStorage.getItem('prefs')||'{}')}),
+      monitorSave:async data=>{localStorage.setItem('prefs',JSON.stringify(data));return {ok:true}}};
+  });
+  const url=pathToFileURL(require.resolve('../desktop/monitor.html')).href;
+  await page.goto(url);
+  const model=page.locator('[name=autoClickModel]'),save=page.locator('[type=submit]');
+  assert.equal(await model.inputValue(),'standard');
+  await model.selectOption('jev');await save.click();
+  assert.match(await page.locator('#err').innerText(),/fee/);
+  await page.locator('[name=feeChoice]').selectOption('none');await save.click();
+  await page.reload();assert.equal(await model.inputValue(),'jev');
+  await model.selectOption('split');await save.click();await page.reload();assert.equal(await model.inputValue(),'split');
+  await page.goto(url+'?off');
+  assert.ok(await model.locator('[value=split]').evaluate(option=>option.disabled));
+  assert.ok(await model.locator('[value=jev]').evaluate(option=>option.disabled));
+  await model.selectOption('standard');await save.click();
+  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.prefs).autoClickModel),'standard');
+});
+
+test('desktop session uses saved model and requires independent JEV confirmation',async()=>{
+  const source=require('node:fs').readFileSync(require.resolve('../desktop/main.js'),'utf8');
+  const body=source.slice(source.indexOf("ipcMain.handle('session:submit'")).split('\n});')[0]+'\n});';
+  for(const [autoClickModel,response] of [['standard',1],['jev',0],['jev',1],['split',0],['split',1]]){
+    let submit,dialog,order;
+    const settings={autoClick:true,autoClickModel,autoClickNumber:'auto',autoClickAmount:1000,historyCommissionPct:0};
+    require('node:vm').runInNewContext(body,{
+      ipcMain:{handle:(_,fn)=>submit=fn},lastState:null,backendAttribution:false,backendSessions:true,
+      sessionTyped:5000,backendSessionLimits:async()=>({}),pendingRemoteStart:null,sessionWin:null,
+      win:{},localMonitor:null,randomUUID:()=> 'test',setRemoteSession(){},syncLocalSession:async()=>{},
+      dialog:{showMessageBox:async(_,options)=>{dialog=options;return {response};}},
+      backendRequest:async(path,data)=>{
+        if(path==='/v1/settings')return {settings,jevLiveSupported:true,splitSupported:true};
+        order={path,data};return {session:{}};
+      }
+    });
+    const result=await submit(null,{});
+    assert.equal(result.ok,response===1,result.error);
+    if(autoClickModel==='standard'){
+      assert.equal(order.path,'/v1/session/start');
+      assert.equal(order.data.confirmJev,undefined);
+      assert.ok(dialog.buttons.every(b=>!b.includes('JEV')));
+    }else{
+      assert.equal(dialog.defaultId,0);
+      assert.equal(dialog.buttons[1],'Place real bets');
+      if(response===0)assert.equal(order,undefined);
+      else {
+        assert.equal(order.path,'/v1/session/start-positions');
+        assert.equal(order.data.positions,autoClickModel);
+        if(autoClickModel==='split')assert.ok(order.data.confirmSplit&&order.data.splitCap===1000&&order.data.splitProtocol===1);
+        else assert.equal(order.data.confirmJev,true);
+      }
+    }
+  }
+});

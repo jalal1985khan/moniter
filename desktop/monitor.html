@@ -79,6 +79,14 @@ fieldset,.grid>label{min-width:0}
   <fieldset><legend>Auto-click</legend>
     <p id="backendPracticeNote" hidden>Auto-click can place real bets. Practice runs separately.</p>
     <label class="check"><input name="autoClick" type="checkbox"><span><b>Auto-click during new sessions</b> <span class="real">REAL BETS</span></span></label>
+    <label>Decision model for new sessions
+      <select name="autoClickModel" aria-describedby="modelNote">
+        <option value="standard">Without JEV</option>
+        <option value="jev" disabled>With JEV</option>
+        <option value="split" disabled>Probability split · Top 2–4 (Back)</option>
+      </select>
+    </label>
+    <small id="modelNote" role="status"></small>
     <div class="grid">
       <label>Target number
         <select name="autoClickNumber"><option value="auto">History-based (may skip)</option><option value="prediction">Prediction-based (every round)</option><option value="8">Player 8</option><option value="9">Player 9</option><option value="10">Player 10</option><option value="11">Player 11</option></select></label>
@@ -142,7 +150,16 @@ function updateStakeWarning() {
 }
 f.addEventListener('input',updateStakeWarning);
 f.addEventListener('change',updateStakeWarning);
+let jevAvailable=false, splitAvailable=false, modelSupported=false;
 const sync = () => {
+  const jev=f.autoClickModel.value==='jev';
+  const split=f.autoClickModel.value==='split';
+  document.getElementById('modelNote').textContent=split
+    ? 'The backend compares the top 2, 3 and 4 players. It splits one round maximum by estimated chance and skips if no group has positive estimated returns after fees. A winning player can still leave a net loss.'
+    : !jevAvailable
+    ? 'JEV is unavailable on this server. Choose Without JEV for standard play.'
+    : jev ? 'Experimental. Compares Back and Lay combinations after fees. Requires History-based targeting, Smart 11-streak off and a known fee. Confirm real bets at session start.'
+    : 'Use your selected target and choose the position mode at session start.';
   updateStakeWarning();
   const enabled=f.autoClickPauseAfterLoss.checked;
   if (!enabled) resetPending=false;
@@ -165,6 +182,10 @@ const sync = () => {
   document.getElementById('amountNote').textContent=fixed
     ? 'Each bet uses the exact stake. The round is skipped if total stakes and Lay liability exceed the maximum. Combinations require ₹100 per bet.'
     : 'The backend sizes bets within this maximum, including Lay liability. Stakes start at ₹100. A smaller maximum applies to single bets only.';
+  if(jev) document.getElementById('amountNote').textContent=fixed
+    ? 'JEV uses the fixed stake per bet, at least ₹100. The round maximum includes Lay liability.'
+    : 'JEV uses ₹100 per bet, up to four bets per round within the maximum including Lay liability.';
+  if(split) document.getElementById('amountNote').textContent='Select History-based and Auto, turn off Smart 11-streak and set the exchange fee. Minimum ₹100 per player. Confirm the full round maximum when starting a new session.';
   const fee = f.historyCommissionPct.value;
   const choice = f.feeChoice.value;
   const showRate = choice === 'known';
@@ -181,6 +202,12 @@ window.desktop.monitorInit().then(s => {
   f.newestSide.value = s.newestSide || 'auto';
   f.alarmSound.checked = s.alarmSound !== false; f.autoReconnect.checked = s.autoReconnect !== false; f.autoOpenGame.checked = s.autoOpenGame !== false;
   f.autoClick.checked = s.autoClick === true;
+  modelSupported=s.jevModelSettings===true;
+  jevAvailable=modelSupported && s.jevLiveSupported===true;
+  f.autoClickModel.options[1].disabled=!jevAvailable;
+  splitAvailable=modelSupported && s.splitSupported===true;
+  f.autoClickModel.options[2].disabled=!splitAvailable;
+  f.autoClickModel.value=['jev','split'].includes(s.autoClickModel)?s.autoClickModel:'standard';
   f.autoClickNumber.value = s.autoClickNumber || 'auto';
   f.autoClickAmountMode.value=s.autoClickAmountMode==='fixed'?'fixed':'auto';
   f.autoClickFixedAmount.value=s.autoClickFixedAmount??'';
@@ -210,6 +237,10 @@ f.autoClickPauseAfterLoss.onchange=sync;
 f.autoClickSmartStreak.onchange = sync;
 f.historyCommissionPct.oninput = sync;
 f.feeChoice.onchange = sync;
+f.autoClickModel.onchange=()=>{
+  if(f.autoClickModel.value!=='standard')document.getElementById('exchangeFee').open=true;
+  sync();
+};
 f.autoClickNumber.onchange = sync;
 f.autoClick.onchange=sync;
 f.autoClickAmountMode.onchange=()=>{
@@ -223,6 +254,32 @@ f.onsubmit = async e => {
   e.preventDefault();
   if(!applyRisk) return;
   const data = Object.fromEntries(NUM.map(k => [k, f[k].value]));
+  if(modelSupported) data.autoClickModel=f.autoClickModel.value;
+  if(f.autoClickModel.value==='split'){
+    const err=document.getElementById('err');
+    if(!splitAvailable){err.textContent='Update the server for probability split.';return;}
+    if(data.autoClickNumber!=='auto'||f.autoClickSmartStreak.checked||f.autoClickAmountMode.value!=='auto'){
+      err.textContent='Select History-based and Auto amounts, and turn off Smart 11-streak.';return;
+    }
+    if(!Number.isSafeInteger(Number(data.autoClickAmount))||Number(data.autoClickAmount)<200){
+      err.textContent='Set a whole-rupee maximum of at least ₹200.';return;
+    }
+    if(f.feeChoice.value==='unknown'){
+      document.getElementById('exchangeFee').open=true;
+      err.textContent='Choose No fee or enter the exchange fee for probability split.';f.feeChoice.focus();return;
+    }
+  }
+  if(f.autoClickModel.value==='jev'){
+    const err=document.getElementById('err');
+    if(!jevAvailable){err.textContent='JEV is unavailable. Choose Without JEV.';return;}
+    if(data.autoClickNumber!=='auto'||f.autoClickSmartStreak.checked){
+      err.textContent='Select History-based and turn off Smart 11-streak for JEV.';return;
+    }
+    if(f.feeChoice.value==='unknown'){
+      document.getElementById('exchangeFee').open=true;
+      err.textContent='Choose No fee or enter the exchange fee for JEV.';f.feeChoice.focus();return;
+    }
+  }
   data.autoClickAmountMode=f.autoClickAmountMode.value;
   data.autoClickFixedAmount=data.autoClickAmountMode==='fixed'?Number(f.autoClickFixedAmount.value):null;
   if(data.autoClickFixedAmount>Number(data.autoClickAmount)){

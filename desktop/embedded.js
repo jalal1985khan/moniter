@@ -19,7 +19,7 @@ function createEmbedded(captureFile, report, reportNavigation, partition = 'pers
     (() => {
       if (!window.__v32Capture) {
         window.__v32EmbeddedReader = true;
-        window.__v32Report = snapshot => { window.__v32Pending = snapshot; };
+        window.__v32Report = snapshot => { window.__v32Pending = {snapshot, at: Date.now()}; };
         ${capture}
       }
       const snapshot = window.__v32Pending;
@@ -65,7 +65,7 @@ function createEmbedded(captureFile, report, reportNavigation, partition = 'pers
           const read = frameReads.get(frame) || { pending: false, snapshot: null, url: frame.url };
           const current = read.url === frame.url ? read : { pending: false, snapshot: null, url: frame.url };
           frameReads.set(frame, current);
-          const snapshot = current.snapshot;
+          const snapshot = current.snapshot?.snapshot, at = current.snapshot?.at;
           current.snapshot = null;
           if (!current.pending) {
             current.pending = true;
@@ -75,7 +75,7 @@ function createEmbedded(captureFile, report, reportNavigation, partition = 'pers
               current.pending = false;
             });
           }
-          return { frame, snapshot };
+          return { frame, snapshot, at };
         });
         if (epoch === generation) {
           const preferred = snapshots.find(item => item.frame === resultFrame);
@@ -101,14 +101,14 @@ function createEmbedded(captureFile, report, reportNavigation, partition = 'pers
                 /^https?:\/\/(?:www\.)?ridersexch\.com\/casino\/card32(?:[/?#]|$)/i.test(address)),
               marketClosed: snapshot.marketClosed === true,
               disconnected: snapshot.disconnected === true,
-            }, wrap(found.frame));
+            }, wrap(found.frame), Math.min(Date.now(),found.at));
           }
         }
       } catch (error) {
         console.error('Embedded capture:', error.message);
       }
       if (epoch === generation) schedule(epoch);
-    }, 500);
+    }, 150);
   }
 
   const debuggerClient = wc.debugger;

@@ -80,6 +80,7 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     const bet = await decision();
     assert.equal(bet.shouldBet, true, bet.reason);
     assert.equal(bet.number, analytics.liveAuto.nextPick);
+    assert.equal(bet.number, saved.state.capture.liveAuto.nextPick);
     assert.equal(bet.amount, 25);
     const claim = () => request('auto-click/decision', { deviceId, sessionId, observedAt, round, execute: true });
     const concurrent = await Promise.all([claim(), claim()]);
@@ -194,13 +195,23 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     const oldLive=process.env.V32_JEV_LIVE;
     try {
       delete process.env.V32_JEV_LIVE;
-      await assert.rejects(request('session/start-positions',jev),/explicit confirmation/);
+      const jevPrefs={...limits,budget:1000,lossLimit:1000,autoClick:true,autoClickAmount:1000,autoClickNumber:'auto',historyCommissionPct:2,autoClickModel:'jev'};
+      await assert.rejects(request('settings',jevPrefs),/unavailable/);
+      await assert.rejects(request('session/start-positions',jev),/does not match/);
       process.env.V32_JEV_LIVE='1';
       assert.equal((await request('settings')).jevLiveSupported,true);
+      await assert.rejects(request('settings',{...jevPrefs,autoClickModel:'invalid'}),/Without JEV/);
+      await assert.rejects(request('settings',{...jevPrefs,historyCommissionPct:null}),/fee/);
+      await assert.rejects(request('settings',{...jevPrefs,autoClickSmartStreak:true}),/History-based/);
+      await request('settings',jevPrefs);
+      assert.equal((await request('settings')).settings.autoClickModel,'jev');
+      await assert.rejects(request('session/start',{id:randomUUID(),startBalance:1000}),/does not match/);
       await assert.rejects(request('session/start',jev),/explicit confirmation/);
       await assert.rejects(request('session/start-positions',{...jev,confirmJev:false}),/explicit confirmation/);
       assert.equal((await request('session/start-positions',jev)).session.limits.confirmJev,true);
-      await request('settings',{...limits,budget:1000,lossLimit:1000,autoClick:true,autoClickAmount:1000,autoClickNumber:'auto',historyCommissionPct:2});
+      await request('settings',{...jevPrefs,autoClickModel:'standard'});
+      assert.equal((await request('settings')).settings.autoClickModel,'standard');
+      assert.equal((await request('session')).session.limits.positions,'jev');
       const jevDevice=randomUUID();
       await request('browser/capture',{action:'start',deviceId:jevDevice,captureId,url:'https://example.invalid/jev'});
       const observed=Date.now();
@@ -219,6 +230,29 @@ test('saved preferences, rounds, analytics, browser observation and session stop
     } finally {
       if(oldLive===undefined)delete process.env.V32_JEV_LIVE;
       else process.env.V32_JEV_LIVE=oldLive;
+    }
+    {
+      const prefs={...limits,budget:1000,lossLimit:1000,autoClick:true,autoClickAmount:1000,autoClickNumber:'auto',autoClickAmountMode:'auto',historyCommissionPct:2,autoClickModel:'split'};
+      assert.equal((await request('settings')).splitSupported,true);
+      await assert.rejects(request('settings',{...prefs,historyCommissionPct:null}),/fee/);
+      await request('settings',prefs);
+      const start={positions:'split',id:randomUUID(),startBalance:1000,positionProtocol:1,splitProtocol:1,confirmSplit:true,splitCap:1000};
+      await assert.rejects(request('session/start-positions',{...start,splitCap:999}),/Confirm/);
+      await assert.rejects(request('session/start-positions',{...start,confirmSplit:false}),/Confirm/);
+      assert.equal((await request('session/start-positions',start)).session.limits.splitCap,1000);
+      const deviceId=randomUUID();
+      await request('rounds',{deviceId,offset:0,items:market.results.map((n,i)=>({round:'PRIOR'+i,n,t:Date.now()-10000+i}))});
+      await request('browser/capture',{action:'start',deviceId,captureId,url:'https://example.invalid/split'});
+      const observedAt=Date.now();
+      const quote={...market,round:'SPLIT01',odds:{...market.odds,back:{8:30,9:14,10:4,11:3}}};
+      await request('browser/observation',{deviceId,captureId,observedAt,snapshot:quote,attributeRounds:true});
+      const poll=()=>request('auto-click/decision',{...payload,deviceId,sessionId:start.id,splitProtocol:1,positionProtocol:1,sessionArmed:true,observedAt,round:quote.round});
+      const approved=await poll();
+      assert.ok(approved.claimed&&approved.basket.legs.length===4,approved.reason);
+      assert.equal((await poll()).shouldBet,false);
+      await pool.query("DELETE FROM monitor_play_claims WHERE account_id=$1 AND round_id='SPLIT01'",[accountId]);
+      await request('session/end',{id:start.id});
+      await request('settings',{...prefs,autoClickModel:'standard'});
     }
     for(const positions of ['medium','aggressive','attack']) {
       const id=randomUUID();

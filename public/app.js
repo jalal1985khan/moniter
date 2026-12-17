@@ -259,17 +259,10 @@
   }
   // The live pick check, as a strip on the overlay: next pick, how the last round went, hit rate.
   function pickStrip(best, last, win) {
-    // Auto's live pick: before each round, the method with the best record on your captured rounds.
-    // Scored walk-forward over the rounds since capture started (each pick from earlier rounds only).
-    const values = S.values || [], live = S.liveValues || [];
-    const nextAuto = V32.autoChoose(values), nextPick = V32.SYSTEMS[nextAuto.method](values);
-    const k0 = values.length - live.length;
-    let aHits = 0, aN = 0, lastAuto = null;
-    for (let k = Math.max(1, k0); k < values.length; k++) {
-      const h = values.slice(0, k), g = V32.SYSTEMS[V32.autoChoose(h).method](h);
-      aN++; if (g === values[k]) aHits++;
-      if (k === values.length - 1) lastAuto = g;
-    }
+    const live = S.liveValues || [], A=S.capture.liveAuto;
+    if(!A?.nextPick) return '<span class="flat">Waiting for prediction history</span>';
+    const {nextPick,aHits,aN,lastAuto}=A;
+    const nextAuto={...A,method:A.nextMethod};
     const b11 = live.filter(v => v === best).length;
     const lastCell = last == null ? '<span class="flat">waiting</span>'
       : `<b>P${last} won</b> · ${lastAuto == null ? '' : lastAuto === last ? '<span class="up">✓ auto hit</span> ' : `<span class="down">✗ auto missed</span> <span class="flat">(picked P${lastAuto})</span> `}`;
@@ -295,10 +288,22 @@
       + `balance ${money(P.balance)} <span class="${net > 0 ? 'up' : net < 0 ? 'down' : 'flat'}">(${net >= 0 ? '+' : '−'}${money(Math.abs(net))})</span> · won ${P.wins} of ${P.rounds}</div>`;
   }
 
+  function displaySeconds(c) {
+    if (!Number.isInteger(c?.timer)) return null;
+    const age=Date.now()-(c.timerAt ?? c.lastSnapshotAt ?? Date.now());
+    return age<0 || age>=3000 ? null : Math.max(0,c.timer-Math.floor(age/1000));
+  }
+  let tickValue;
+  setInterval(()=>{
+    const c=S?.capture;
+    if(!c || displaySeconds(c)===tickValue) return;
+    renderTimer(c);
+    renderOverlay();
+  },100);
   function renderTimer(c) {
     const el = $('ovTimer');
     if (!el) return;
-    const t = c && c.timer;
+    const t = tickValue = displaySeconds(c);
     if (t == null || !['waiting', 'live', 'stale'].includes(c && c.status)) {
       el.hidden = true;
       return;
@@ -392,7 +397,7 @@
       });
     }
     const P = S.practice;
-    const key = ovSize + ':' + values.length + ':' + values.at(-1) + ':' + rKey + ':' + S.capture.balance + ':' + S.capture.timer + ':' + (S.liveValues || []).length
+    const key = ovSize + ':' + values.length + ':' + values.at(-1) + ':' + rKey + ':' + S.capture.balance + ':' + displaySeconds(S.capture) + ':' + (S.liveValues || []).length
       + ':' + (S.tableOdds && S.tableOdds.at || '')
       + ':' + (P ? [P.active, P.rounds, P.bets.length, P.nextPick, P.nextOdds].join() : '');
     if (!force && key === ovKey) return;
@@ -415,15 +420,15 @@
     }).join('');
     const live = S.liveValues || [], hitsL = live.filter(v => v === likely).length;
     const btns = `<span class="ov-btns"><button data-ov="min" title="Minimise">–</button><button data-ov="${ovSize === 'max' ? 'normal' : 'max'}" title="${ovSize === 'max' ? 'Normal size' : 'Maximise'}">${ovSize === 'max' ? '❐' : '□'}</button></span>`;
-    const timerTag = S.capture.timer != null ? ` · <span class="${S.capture.timer <= 5 ? 'down' : 'up'}">⏳ ${S.capture.timer}s</span>` : '';
+    const timerTag = displaySeconds(S.capture) != null ? ` · <span class="${displaySeconds(S.capture) <= 5 ? 'down' : 'up'}">⏳ ${displaySeconds(S.capture)}s</span>` : '';
     const bestEv = bestValueBet(S.tableOdds, S.odds);
     const evTag = bestEv ? ` · <span class="${bestEv.ev >= 0 ? 'up' : 'flat'}">EV: ${esc(bestEv.label)} (${bestEv.ev >= 0 ? '+' : ''}${(bestEv.ev * 100).toFixed(1)}%)</span>` : '';
     if (ovSize === 'min') {
       ov.className = 'ov min';
-      const ac = V32.autoChoose(values), ap = V32.SYSTEMS[ac.method](values);
+      const ac = {method:S.capture.liveAuto?.nextMethod || 'Waiting'}, ap = S.capture.liveAuto?.nextPick ?? '–';
       body.innerHTML = `<div class="ov-mini"><span class="flat">auto</span> <span class="dot" style="background:${PLAYER_COLOR[ap]}"></span><b>P${ap}</b> <span class="flat">${esc(ac.method.replace('Always ', ''))}</span>`
         + `${last != null ? ` · last P${last}` : ''}`
-        + `${S.capture.timer != null ? ` · ⏳ ${S.capture.timer}s` : ''}`
+        + `${displaySeconds(S.capture) != null ? ` · ⏳ ${displaySeconds(S.capture)}s` : ''}`
         + `${evTag}`
         + ` · best odds P${likely}${S.capture.balance != null ? ` · ${money(S.capture.balance)}` : ''}`
         + `<span class="ov-btns"><button data-ov="normal" title="Restore">▢</button></span></div>`;
@@ -692,7 +697,7 @@
     recent.forEach((r, i) => {
       const idx = values.length - 1 - i;
       if (idx < 1 || values[idx] !== r.n) return;
-      const hist = values.slice(0, idx);
+      const hist = values.slice(Math.max(0,idx-1000), idx);
       const auto = V32.autoChoose(hist), aPick = V32.SYSTEMS[auto.method](hist);
       tally.n++; if (r.n === 11) tally.p11++;
       rows.push(`<tr><td>${dateTimeT(r.t)}</td><td>${r.round || '–'}${r.gap ? ' <span class="muted" title="Rounds may be missing before this one">(after gap)</span>' : ''}</td><td>${ball(r.n)}</td>`
@@ -878,22 +883,16 @@
     for (let i = values.length - 1; i >= 0 && shown.length < 60; i--) shown.push(`<span class="ball${gapSet.has(i) ? ' gap' : ''}" data-n="${values[i]}">${values[i]}</span>`);
     $('strip').innerHTML = shown.join('') || '<span class="muted">No results captured yet.</span>';
 
-    // Live pick check: the highest-chance player, scored against each round since capture started.
     const win = S.odds.win, odd = S.odds.odd;
-    const best = V32.PLAYERS.reduce((a, b) => win[b] > win[a] ? b : a);
-    $('lcNext').textContent = `Player ${best}`;
-    $('lcNextP').textContent = `${pct(win[best])} true chance · fair odds ${(1 / win[best]).toFixed(2)}`;
-        const lastN = values.at(-1);
-    if (lastN != null) {
-      $('lcLast').textContent = `Player ${lastN} won`;
-      $('lcLastRes').innerHTML = lastN === best ? '<span class="hit">Pick hit</span>' : `<span class="miss">Pick missed</span> (Player ${lastN} had a ${pct(win[lastN])} chance)`;
-    }
-    const live = S.liveValues || [];
-    if (live.length) {
-      const hits = live.filter(v => v === best).length;
-      $('lcRate').textContent = pct(hits / live.length);
-      $('lcRateSub').textContent = `${hits} of ${live.length} rounds · true chance ${pct(win[best])}`;
-    } else { $('lcRate').textContent = '–'; $('lcRateSub').textContent = 'Waiting for the first finished round.'; }
+  const A = S.capture?.liveAuto;
+  const lastN = S.values?.at(-1);
+  $('lcNext').textContent = A?.nextPick ? 'Player '+A.nextPick : '–';
+  $('lcNextP').textContent = A?.nextPick ? A.nextMethod : 'Waiting for history';
+  $('lcLast').textContent = lastN == null ? '–' : 'Player '+lastN+' won';
+  $('lcLastRes').textContent = A?.lastAuto == null ? 'Unscored' :
+    (A.lastAuto === lastN ? 'Hit' : 'Miss')+' · Picked P'+A.lastAuto;
+  $('lcRate').textContent = A?.aN ? pct(A.aHits/A.aN) : '–';
+  $('lcRateSub').textContent = A?.aN ? A.aHits+' of '+A.aN+' scored predictions' : 'Waiting for scored results';
     if (S.total !== lastTotal) {
       if (lastTotal != null) { const c = $('liveCheck'); c.classList.remove('pop'); void c.offsetWidth; c.classList.add('pop'); }
       lastTotal = S.total;

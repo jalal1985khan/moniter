@@ -25,7 +25,7 @@ body{margin:0}
 
   <section class="panel pick-strip" aria-labelledby="lcH">
     <h2 id="lcH">Live pick check</h2>
-    <div class="metric"><div class="k">Next pick</div><div class="v" id="lcNext">–</div><div class="s" id="lcNextP"></div></div>
+    <div class="metric"><div class="k">Auto prediction</div><div class="v" id="lcNext">–</div><div class="s" id="lcNextP"></div></div>
     <div class="metric" id="lastTile"><div class="k">Last round</div><div class="v" id="lcLast">–</div><div class="s" id="lcLastRes"></div></div>
     <div class="metric"><div class="k">Pick hit rate</div><div class="v" id="lcRate">–</div><div class="s" id="lcRateSub"></div></div>
     <button id="roundsToggle" type="button" aria-expanded="false" aria-controls="roundsPanel">Latest rounds</button>
@@ -60,22 +60,15 @@ window.desktop.onState(s => {
 });
 
 function render(s) {
-  // Live pick check
-  const win = (s.odds && s.odds.win) || {}, values = s.values || [];
-  const best = PLAYERS.reduce((a, b) => (win[b] > win[a] ? b : a));
-  $('lcNext').textContent = `Player ${best}`;
-  $('lcNextP').textContent = win[best] ? `${pct(win[best])} true chance · fair odds ${(1 / win[best]).toFixed(2)}` : '';
-  const lastN = values[values.length - 1];
-  if (lastN != null) {
-    $('lcLast').textContent = `Player ${lastN} won`;
-    $('lcLastRes').innerHTML = lastN === best ? '<span class="pos">Pick hit</span>' : `<span class="neg">Pick missed</span>`;
-  }
-  const live = s.liveValues || [];
-  if (live.length) {
-    const hits = live.filter(v => v === best).length;
-    $('lcRate').textContent = pct(hits / live.length);
-    $('lcRateSub').textContent = `${hits} of ${live.length} rounds · true chance ${pct(win[best])}`;
-  } else { $('lcRate').textContent = '–'; $('lcRateSub').textContent = 'Waiting for results'; }
+  const A = s.liveAuto ?? s.capture?.liveAuto ?? s.calc?.liveAuto;
+  const lastN = s.values?.at(-1);
+  $('lcNext').textContent = A?.nextPick ? 'Player '+A.nextPick : '–';
+  $('lcNextP').textContent = A?.nextPick ? A.nextMethod : 'Waiting for history';
+  $('lcLast').textContent = lastN == null ? '–' : 'Player '+lastN+' won';
+  $('lcLastRes').textContent = A?.lastAuto == null ? 'Unscored' :
+    (A.lastAuto === lastN ? 'Hit' : 'Miss')+' · Picked P'+A.lastAuto;
+  $('lcRate').textContent = A?.aN ? pct(A.aHits/A.aN) : '–';
+  $('lcRateSub').textContent = A?.aN ? A.aHits+' of '+A.aN+' scored predictions' : 'Waiting for scored results';
   if (s.total !== lastTotal) {
     if (lastTotal != null) { const t = $('lastTile'); t.classList.remove('pop'); void t.offsetWidth; t.classList.add('pop'); }
     lastTotal = s.total;
